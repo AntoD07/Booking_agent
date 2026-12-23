@@ -182,12 +182,22 @@ def ping(api_key: str | None = None) -> dict:
     return {"ok": True, "model": response.model, "seconds": seconds}
 
 
+# Lets Claude open a page it found, e.g. a venue's booking conditions.
+_READ_PAGES = {
+    "type": "web_fetch_20250910",
+    "name": "web_fetch",
+    "max_uses": 5,
+    "max_content_tokens": 15000,
+}
+
+
 def _create_message(
     client: anthropic.Anthropic,
     messages: list,
     note: "Progress | None" = None,
     deadline: float | None = None,
     model: str = DISCOVERY_MODEL,
+    read_pages: bool = False,
 ) -> anthropic.types.Message:
     # Streamed because a web-search turn runs for minutes: a non-streaming
     # request sits idle the whole time and dies on connection timeouts,
@@ -213,7 +223,8 @@ def _create_message(
                 "type": "web_search_20250305",
                 "name": "web_search",
                 "max_uses": MAX_WEB_SEARCHES,
-            }
+            },
+            *([_READ_PAGES] if read_pages else []),
         ],
         messages=messages,
     ) as stream:

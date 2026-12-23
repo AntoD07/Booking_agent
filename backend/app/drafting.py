@@ -1,53 +1,26 @@
-"""Build a festival-application email for a venue from the band's template.
+"""Assemble the pitch email for a venue.
 
-The pitch prose comes from the band profile's editable template (or the
-DEFAULT_TEMPLATE_* below when it has never been changed). Only two things
-vary per venue and both are reviewed by a human before anything is sent (the
-app never sends email itself):
-
-1. the personalisation hook — one or two sentences naming a real artist from
-   the venue's recent programming and the link to its spirit; and
-2. the date line — when we would like to play.
-
-The greeting, subject, and signature are filled deterministically from the
-venue and the band profile. The personalisation is written by Claude when an
-API key is configured — Claude web-searches the venue's recent programme to
-name a real artist it has booked and returns the page that documents it — and
-falls back to a clearly bracketed placeholder when there is no key or nothing
-verifiable turns up. Either way it must be checked before sending.
+Claude only researches the venue and writes the opening line (see app.brief).
+Everything else is put together here, always in the same order: opening line,
+who we are, up to two videos, press kit, fee (venues only), one question, and
+the signature. Anything missing shows as a [CHAMP À COMPLÉTER], which the
+checks in app.draft_checks refuse to let through. The app never sends email.
 """
 
-import logging
 import re
-import time
+from datetime import date
 
-import anthropic
-
-from app.config import anthropic_api_key
-from app.discovery import (
-    DISCOVERY_MODEL,
-    MAX_CONTINUATIONS,
-    REQUEST_TIMEOUT_SECONDS,
-    DiscoveryError,
-    _create_message,
-    _extract_json_object,
-)
+from app.links import clean_url
 from app.models import BandProfile, Venue, VenueType
-from app.voice import DEFAULT_VOICE, Voice, voice_of
+from app.offer import fee_text, period_text, realistic_period
+from app.schemas import Offer
+from app.voice import is_gipsy_tonic
 
-logger = logging.getLogger(__name__)
-
-# Drafting one hook is a single-venue lookup, so keep the whole web-search
-# turn short — it runs inside the request, not as a background job.
-DRAFT_MAX_SECONDS = 90.0
-
-# The opening line is the one text a programmer reads first, and it costs a
-# single call per draft, so it gets the stronger writer.
-HOOK_MODEL = "claude-opus-5-6"
-
-# The season we are booking; used for the subject and the default date line
-# when the venue carries no more specific year. Bump when the season rolls over.
+# The first season we are booking; no earlier edition is ever asked for.
 TARGET_SEASON_YEAR = 2027
+# Festivals starting sooner than this have closed their programme.
+FESTIVAL_NOTICE_MONTHS = 6
+DEFAULT_PITCH_MODEL = "claude-opus-5-6"
 
 # Francophone countries get the French template; everything else, English —
 # those are the two versions of the pitch the band has approved.
@@ -84,171 +57,75 @@ _NOT_A_FIRST_NAME = {
     "association",
 }
 
-# The default pitch body per language. The prose is the band's approved pitch;
-# only the {tokens} are filled per venue and per profile. A band can override
-# these from the Band profile panel (BandProfile.template_fr / template_en);
-# these constants are the fallback and the "reset to default" text.
-DEFAULT_TEMPLATE_FR = """\
-Bonjour {greeting},
+# How we introduce ourselves, by the venue's kind of jazz: hard bop first for a
+# modern jazz place, Django first for a gypsy jazz or swing one.
+_GIPSY_TONIC_PRESENTATIONS = {
+    "modern_fr": """\
+Nous sommes Gipsy Tonic, un quartet de Lausanne qui joue ensemble depuis dix ans : deux guitares manouches, une clarinette et une basse électrique. Nous réarrangeons Coltrane et Lee Morgan pour cette formation, et nous jouons Django avec la même liberté.
 
-{personalisation}
+Notre premier album, Mixology, est sorti en septembre 2026 : huit titres, entre hard bop et jazz manouche.""",
+    "manouche_fr": """\
+Nous sommes Gipsy Tonic, un quartet de Lausanne qui joue ensemble depuis dix ans : deux guitares manouches, une clarinette et une basse électrique. Django et le jazz manouche sont notre point de départ. Nous y ajoutons nos arrangements de Coltrane et de Lee Morgan.
 
-On s'appelle {band_name}, on vient de Lausanne et ça fait dix ans qu'on joue \
-ensemble. On propose une fusion entre jazz manouche et hard bop acoustique, \
-avec une formation atypique (deux guitares manouches, clarinette et basse \
-électrique) : un hommage à Coltrane, Lee Morgan et Django dans un son qui \
-parle autant aux amateurs de manouche qu'au public jazz plus large.
+Notre premier album, Mixology, est sorti en septembre 2026 : huit titres, entre jazz manouche et hard bop.""",
+    "modern_en": """\
+We are Gipsy Tonic, a quartet from Lausanne, Switzerland, playing together for ten years: two gypsy guitars, clarinet and electric bass. We rearrange Coltrane and Lee Morgan for this line-up, and play Django with the same freedom.
 
-Notre premier album, Mixology, est sorti en septembre 2026. Huit relectures \
-acoustiques, du hard bop des années 60 aux compositions de Django, \
-enregistrées dans notre studio R-26 à Lausanne. L'album est aussi un projet \
-visuel : la peintre Tara Harris (Birmingham) a transposé chacun des huit \
-morceaux en une toile originale, avec des liner notes du guitariste Rodrigue \
-Vera Ortiz.
+Our first album, Mixology, came out in September 2026: eight tracks between hard bop and gypsy jazz.""",
+    "manouche_en": """\
+We are Gipsy Tonic, a quartet from Lausanne, Switzerland, playing together for ten years: two gypsy guitars, clarinet and electric bass. Django and gypsy jazz are where we start from. We add our own arrangements of Coltrane and Lee Morgan.
 
-On aimerait beaucoup le défendre sur scène chez vous {date_line}.
-
-Deux extraits de nos arrangements récents :
-- {video1}
-- {video2}
-
-Vous trouverez tout le reste (album, toiles, photos, fiche technique) dans \
-notre EPK : {epk}.
-
-Je reste à dispo pour toute information complémentaire.
-
-Musicalement,
-{signature_name} pour {band_name}
-
-{contact_block}"""
-
-DEFAULT_TEMPLATE_EN = """\
-Hello {greeting},
-
-{personalisation}
-
-We're {band_name}, from Lausanne, Switzerland, and we've been playing \
-together for ten years. We offer a fusion of gypsy jazz and acoustic hard bop \
-with an unconventional lineup (two manouche guitars, clarinet and electric \
-bass): a tribute to Coltrane, Lee Morgan and Django, in a sound that \
-resonates with manouche lovers and the broader jazz audience alike.
-
-Our debut album, Mixology, came out in September 2026. Eight acoustic \
-reinterpretations, from 1960s hard bop to Django's own compositions, recorded \
-at our R-26 studio in Lausanne. The album is also a visual project: painter \
-Tara Harris (Birmingham) translated each of the eight tracks into an original \
-canvas, with liner notes by guitarist Rodrigue Vera Ortiz.
-
-We'd love to bring it to your stage {date_line}.
-
-Two excerpts of our recent arrangements :
-- {video1}
-- {video2}
-
-Everything else (album, paintings, photos, tech rider) is in our EPK: {epk}.
-
-Happy to share anything else you need.
-
-Musically yours,
-{signature_name} for {band_name}
-
-{contact_block}"""
-
-# Contact-block labels per language, built from the profile below.
-_CONTACT_LABELS = {
-    "fr": {"phone": "Tél", "email": "Mail"},
-    "en": {"phone": "Phone", "email": "Mail"},
+Our first album, Mixology, came out in September 2026: eight tracks between gypsy jazz and hard bop.""",
+}
+_PAINTINGS = {
+    "fr": "La peintre Tara Harris a créé une toile pour chacun des huit titres.",
+    "en": "Painter Tara Harris made a canvas for each of the eight tracks.",
 }
 
-# Tokens a band may use when editing its template, surfaced in the panel help.
-TEMPLATE_TOKENS = [
-    "greeting",
-    "personalisation",
-    "date_line",
-    "video1",
-    "video2",
-    "epk",
-    "contact_block",
-    "phone",
-    "email",
-    "instagram",
-    "website",
-    "band_name",
-    "signature_name",
-]
-
-# Placeholders left in the body when the band profile has no link yet, so the
-# gap is obvious in the draft rather than an empty bullet.
-_PLACEHOLDERS = {
+_WORDS = {
     "fr": {
-        "video1": "[lien vidéo 1]",
-        "video2": "[lien vidéo 2]",
-        "epk": "[lien EPK]",
-        "personalisation": (
-            "[À COMPLÉTER : citez un vrai artiste de leur programmation "
-            "(relecture ou hommage hard bop / Django moderne, groupe manouche, "
-            "ou jeune formation mêlant acoustique et électrique).]"
-        ),
+        "gap": "CHAMP À COMPLÉTER : ",
+        "hello": "Bonjour",
+        "videos": "Deux extraits :",
+        "video": "Un extrait :",
+        "epk": "Notre dossier de presse : ",
+        "fee": "Notre cachet, à titre indicatif : ",
+        "bye": "Bien cordialement,",
+        "colon": " : ",
+        "days": "un lundi,un mardi,un mercredi,un jeudi,un vendredi,un samedi,un dimanche",
+        "or": " ou ",
     },
     "en": {
-        "video1": "[video link 1]",
-        "video2": "[video link 2]",
-        "epk": "[EPK link]",
-        "personalisation": (
-            "[TO COMPLETE: name a real artist from their line-up (a hard bop or "
-            "modern Django tribute or reworking, a gypsy jazz act, or a young "
-            "band blending acoustic and electric).]"
-        ),
+        "gap": "TO COMPLETE: ",
+        "hello": "Hello",
+        "videos": "Two excerpts:",
+        "video": "One excerpt:",
+        "epk": "Our press kit: ",
+        "fee": "Our fee, as a guide: ",
+        "bye": "Kind regards,",
+        "colon": ": ",
+        "days": "a Monday,a Tuesday,a Wednesday,a Thursday,a Friday,a Saturday,a Sunday",
+        "or": " or ",
     },
 }
+_DAY_KEYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
-_HOOK_PROMPT = """\
-About us, in our own words:
-<about>
-{about}
-</about>
-
-We are writing a booking email to the venue below for our {season} season. \
-Write ONLY its opening line, in {language_name}: one or two sentences that show \
-we know what they actually programme. The rest of the email introduces the \
-band, so the text above is background for you: do not summarise it, and do not \
-force a link between them and us.
-
-Use web search to look at this venue's recent line-ups before choosing what to \
-mention. Do not settle for the first result: compare what you find and keep \
-what suits our instructions best.
-
-Our instructions for this line, on what to mention and how to write it:
-<instructions>
-{tone}
-</instructions>
-
-Venue: {name}{place_clause} ({venue_type})
-Reference artists we already know played here: {appearances}
-Our research notes on the venue: {notes}
-
-While you search, also collect the URLs of the venue's official programme / \
-line-up pages for the two most recent past editions ({prev2} and {prev1}), \
-when you actually come across them. Never construct a URL.
-
-Rules, which take precedence over the instructions above:
-- Name a real, checkable act or edition. Never invent one, and skip the \
-reference artists if citing them would feel forced.
-- If, after searching, you cannot verify anything suitable, do NOT guess: set \
-"personalisation" to exactly "{placeholder}" and "source" to null.
-- No greeting and no sign-off.
-
-End your reply with ONLY a JSON object inside a ```json code fence, with these \
-exact keys:
-- "personalisation": the line, in {language_name} (string)
-- "source": the URL of the page that documents the act or edition you cite, or null
-- "program_links": an array of {{"year": YYYY, "url": "..."}} for the programme \
-pages you found (empty array if none)
-"""
-
-
-class DraftingError(Exception):
-    """Claude replied, but not with a usable personalisation line."""
+# Month names as they appear in our event dates (French, English, German,
+# Spanish, Italian), by their first letters.
+_MONTH_STEMS = [
+    ("jan", "ene", "gen"),
+    ("feb", "fév", "fev"),
+    ("mar", "mär"),
+    ("apr", "avr", "abr"),
+    ("may", "mai", "mag"),
+    ("june", "juin", "jun", "giu"),
+    ("july", "juil", "jul", "lug"),
+    ("aug", "aoû", "aou", "ago"),
+    ("sep", "set"),
+    ("oct", "okt", "ott"),
+    ("nov",),
+    ("dec", "déc", "dez", "dic"),
+]
 
 
 def draft_language(country: str | None) -> str:
@@ -256,34 +133,6 @@ def draft_language(country: str | None) -> str:
     if country and country.strip().lower() in FRENCH_COUNTRIES:
         return "fr"
     return "en"
-
-
-def _edition_year(venue: Venue) -> int:
-    """The 2027-or-later year to name for this venue, best effort.
-
-    Prefer a future year already on the card (event dates, then deadline);
-    fall back to the target season. A past year never appears in the pitch.
-    """
-    if venue.event_dates:
-        years = [int(m) for m in re.findall(r"\b(20\d{2})\b", venue.event_dates)]
-        future = [y for y in years if y >= TARGET_SEASON_YEAR]
-        if future:
-            return min(future)
-    if venue.application_deadline and venue.application_deadline.year >= TARGET_SEASON_YEAR:
-        # A deadline in year N usually opens the edition of that same year.
-        return venue.application_deadline.year
-    return TARGET_SEASON_YEAR
-
-
-def _date_line(venue: Venue, language: str, year: int) -> str:
-    """Where we would like to play — an edition for festivals, else the season."""
-    if language == "fr":
-        if venue.type == VenueType.festival:
-            return f"lors de votre édition {year}"
-        return f"en {year}"
-    if venue.type == VenueType.festival:
-        return f"for your {year} edition"
-    return f"in {year}"
 
 
 def _first_name(booking_contact: str | None) -> str | None:
@@ -301,171 +150,150 @@ def _first_name(booking_contact: str | None) -> str | None:
     return letters
 
 
-def _greeting(venue: Venue, language: str) -> str:
-    name = _first_name(venue.booking_contact)
-    if name:
-        return name
-    if language == "fr":
-        return f"l'équipe de {venue.name}"
-    return f"the {venue.name} team"
-
-
-def _contact_block(profile: BandProfile, language: str) -> str:
-    """The signature's labelled contact lines, skipping fields left empty."""
-    labels = _CONTACT_LABELS[language]
-    lines = []
-    if profile.phone and profile.phone.strip():
-        lines.append(f"{labels['phone']} : {profile.phone.strip()}")
-    if profile.email and profile.email.strip():
-        lines.append(f"{labels['email']} : {profile.email.strip()}")
-    if profile.instagram and profile.instagram.strip():
-        lines.append(f"Instagram : {profile.instagram.strip()}")
-    return "\n".join(lines)
-
-
-_TOKEN_RE = re.compile(r"\{(\w+)\}")
-
-
-def _render(template: str, values: dict[str, str]) -> str:
-    """Fill {token} placeholders, leaving any unknown ones untouched so an
-    edited template can never crash the draft."""
-    return _TOKEN_RE.sub(lambda m: values.get(m.group(1), m.group(0)), template)
-
-
-def _appearances_text(venue: Venue, language: str) -> str:
-    items = []
-    for appearance in venue.artists:
-        if appearance.year:
-            items.append(f"{appearance.name} ({appearance.year})")
-        else:
-            items.append(appearance.name)
-    if items:
-        return ", ".join(items)
-    return "aucun connu" if language == "fr" else "none on record"
-
-
-def _ask_for_hook(
-    client: anthropic.Anthropic, prompt: str, deadline: float, model: str
-) -> anthropic.types.Message:
-    messages: list = [{"role": "user", "content": prompt}]
-    response = _create_message(client, messages, None, deadline, model=model)
-    for _ in range(MAX_CONTINUATIONS):
-        if response.stop_reason != "pause_turn":
-            break
-        messages = messages + [{"role": "assistant", "content": response.content}]
-        response = _create_message(client, messages, None, deadline, model=model)
-    return response
-
-
-def _research_personalisation(
-    venue: Venue,
-    language: str,
-    api_key: str | None = None,
-    voice: Voice = DEFAULT_VOICE,
-) -> tuple[str, str | None, list[dict]]:
-    """Web-search the venue's programme for the hook and its source.
-
-    Returns (personalisation, source_url, program_links) — the links are the
-    past editions' programme pages spotted along the way, for the venue's
-    notes. Falls back to the bracketed placeholder (no source, no links)
-    without a key, or if the search turns up nothing verifiable or errors —
-    a hook problem must never sink the draft, since the rest is fixed.
-    """
-    placeholder = _PLACEHOLDERS[language]["personalisation"]
-    key = api_key or anthropic_api_key()
-    if not key:
-        return placeholder, None, []
-    place = ", ".join(part for part in (venue.city, venue.country) if part)
-    prompt = _HOOK_PROMPT.format(
-        about=voice.about,
-        tone=voice.tone,
-        season=TARGET_SEASON_YEAR,
-        prev1=TARGET_SEASON_YEAR - 1,
-        prev2=TARGET_SEASON_YEAR - 2,
-        language_name="French" if language == "fr" else "English",
-        name=venue.name,
-        place_clause=f", {place}" if place else "",
-        venue_type=venue.type.value,
-        appearances=_appearances_text(venue, language),
-        notes=(venue.research_notes or "none").strip(),
-        placeholder=placeholder,
-    )
-    client = anthropic.Anthropic(
-        api_key=key,
-        timeout=REQUEST_TIMEOUT_SECONDS,
-        max_retries=1,
-    )
-    deadline = time.monotonic() + DRAFT_MAX_SECONDS
-    try:
-        try:
-            response = _ask_for_hook(client, prompt, deadline, HOOK_MODEL)
-        except (
-            anthropic.BadRequestError,
-            anthropic.PermissionDeniedError,
-            anthropic.NotFoundError,
-        ) as exc:
-            # Not every account may use this model (it requires 30-day data
-            # retention). Better a line from the research model than none.
-            logger.warning("drafting: %s refused (%s), retrying", HOOK_MODEL, exc)
-            response = _ask_for_hook(client, prompt, deadline, DISCOVERY_MODEL)
-    except (DiscoveryError, anthropic.APIError) as exc:
-        logger.warning("drafting: hook search failed (%s) — using placeholder", exc)
-        return placeholder, None, []
-
-    text = "".join(block.text for block in response.content if block.type == "text")
-    data = _extract_json_object(text)
-    raw_links = data.get("program_links") if isinstance(data, dict) else None
-    links = [item for item in raw_links if isinstance(item, dict)][:4] if isinstance(raw_links, list) else []
-    value = data.get("personalisation") if isinstance(data, dict) else None
-    if not isinstance(value, str) or not value.strip():
-        # A malformed reply must not sink the whole draft — the rest is fixed.
-        logger.warning("drafting: no usable personalisation in reply %r", text[:200])
-        return placeholder, None, links
-    source = data.get("source") if isinstance(data, dict) else None
-    if not (isinstance(source, str) and source.strip() and source.strip().lower() != "null"):
-        source = None
-    else:
-        source = source.strip()[:500]
-    return value.strip(), source, links
-
-
-def build_draft(
-    venue: Venue, profile: BandProfile, api_key: str | None = None
-) -> tuple[str, str, str | None, list[dict]]:
-    """Return (subject, body, source, program_links) for this venue's email.
-
-    `source` is the page Claude used to ground the opening line, or None;
-    `program_links` are past-edition programme pages for the venue's notes.
-    """
-    language = draft_language(venue.country)
-    year = _edition_year(venue)
-    fill = _PLACEHOLDERS[language]
-    band_name = profile.band_name or "Gipsy Tonic"
-
-    if language == "fr":
-        subject = f"{band_name} : Candidature {venue.name} {year} (sortie d'album)"
-        template = profile.template_fr or DEFAULT_TEMPLATE_FR
-    else:
-        subject = f"{band_name}: Application {venue.name} {year} (album release)"
-        template = profile.template_en or DEFAULT_TEMPLATE_EN
-
-    personalisation, source, program_links = _research_personalisation(
-        venue, language, api_key, voice_of(profile)
-    )
-    values = {
-        "greeting": _greeting(venue, language),
-        "personalisation": personalisation,
-        "date_line": _date_line(venue, language, year),
-        "band_name": band_name,
-        "signature_name": profile.signature_name or "Antony",
-        "contact_block": _contact_block(profile, language),
-        "phone": (profile.phone or "").strip(),
-        "email": (profile.email or "").strip(),
-        "instagram": (profile.instagram or "").strip(),
-        "website": (profile.website or "").strip(),
-        "video1": (profile.video1_url or fill["video1"]),
-        "video2": (profile.video2_url or fill["video2"]),
-        "epk": (profile.epk_url or fill["epk"]),
+def default_presentations(band_name: str | None) -> dict[str, str]:
+    if is_gipsy_tonic(band_name):
+        return dict(_GIPSY_TONIC_PRESENTATIONS)
+    name = (band_name or "").strip()
+    french = f"Nous sommes {name}. [CHAMP À COMPLÉTER : présentation du groupe]"
+    english = f"We are {name}. [TO COMPLETE: who the band is]"
+    return {
+        "modern_fr": french,
+        "manouche_fr": french,
+        "modern_en": english,
+        "manouche_en": english,
     }
-    body = _render(template, values)
-    return subject[:300], body, source, program_links
+
+
+def presentation(profile: BandProfile, modern: bool, language: str) -> str:
+    """The band's own introduction, or the default one."""
+    key = f"{'modern' if modern else 'manouche'}_{language}"
+    own = (profile.presentations or {}).get(key)
+    return own or default_presentations(profile.band_name)[key]
+
+
+def _festival_month(venue: Venue, brief: dict) -> int | None:
+    """When the festival starts: from the card first, else from the research."""
+    for word in re.findall(r"[^\W\d_]{3,}", (venue.event_dates or "").lower()):
+        for number, stems in enumerate(_MONTH_STEMS, start=1):
+            if word.startswith(stems):
+                return number
+    return brief.get("event_month")
+
+
+def edition_year(month: int, today: date) -> int:
+    """The first edition we can still ask for, leaving programmers time."""
+    year = max(today.year, TARGET_SEASON_YEAR)
+    while (year - today.year) * 12 + month - today.month <= FESTIVAL_NOTICE_MONTHS:
+        year += 1
+    return year
+
+
+def _offer(venue: Venue, profile: BandProfile, brief: dict, today: date) -> Offer:
+    """What we propose here: the venue's own terms, else the band's, moved to
+    a period when this venue has concerts."""
+    offer = Offer.model_validate(venue.offer or profile.offer or {})
+    season = brief.get("season_months")
+    return realistic_period(offer, today, tuple(season) if season else None)
+
+
+def _question(
+    venue: Venue, brief: dict, offer: Offer, language: str, today: date
+) -> str:
+    french = language == "fr"
+    if venue.type == VenueType.festival:
+        month = _festival_month(venue, brief)
+        if month is not None:
+            year = str(edition_year(month, today))
+        elif french:
+            year = "[CHAMP À COMPLÉTER : année]"
+        else:
+            year = "[TO COMPLETE: year]"
+        if french:
+            return f"Auriez-vous une place pour nous dans votre édition {year} ?"
+        return f"Would you have a slot for us in your {year} edition?"
+    names = _WORDS[language]["days"].split(",")
+    days = [names[_DAY_KEYS.index(day)] for day in brief.get("concert_days") or []]
+    when = period_text(offer, language)
+    if 1 <= len(days) <= 3:
+        listed = _WORDS[language]["or"].join(
+            [", ".join(days[:-1]), days[-1]] if len(days) > 1 else days
+        )
+        when += f", {listed}" if french else f", on {listed}"
+    if french:
+        return f"Auriez-vous une date pour nous {when} ?"
+    return f"Would you have a date for us {when}?"
+
+
+def _videos(profile: BandProfile, language: str) -> str:
+    words = _WORDS[language]
+    title_gap = "titre de la vidéo" if language == "fr" else "video title"
+    lines = [
+        f"- {(title or '').strip() or '[' + words['gap'] + title_gap + ']'}"
+        f"{words['colon']}{clean_url(url)}"
+        for url, title in (
+            (profile.video1_url, profile.video1_title),
+            (profile.video2_url, profile.video2_title),
+        )
+        if url and url.strip()
+    ]
+    if not lines:
+        return f"[{words['gap']}{'extrait vidéo' if language == 'fr' else 'video'}]"
+    return "\n".join([words["videos" if len(lines) == 2 else "video"], *lines])
+
+
+def _subject(venue: Venue, band_name: str, modern: bool, language: str) -> str:
+    title = band_name
+    if is_gipsy_tonic(band_name):
+        first, second = ("Coltrane", "Django") if modern else ("Django", "Coltrane")
+        if language == "fr":
+            title += f", de {first} à {second}"
+        else:
+            title += f", from {first} to {second}"
+    return f"{venue.name}{_WORDS[language]['colon']}{title}"[:300]
+
+
+def assemble(
+    venue: Venue, profile: BandProfile, brief: dict, today: date | None = None
+) -> tuple[str, str]:
+    """Return (subject, body)."""
+    today = today or date.today()
+    language = draft_language(venue.country)
+    words = _WORDS[language]
+    band_name = (profile.band_name or "").strip()
+    modern = brief["style"] != "manouche_swing"
+    offer = _offer(venue, profile, brief, today)
+
+    contact = _first_name(venue.booking_contact) or _first_name(brief["contact_name"])
+    who_we_are = presentation(profile, modern, language)
+    if brief["visual_arts"] and is_gipsy_tonic(band_name):
+        who_we_are += f" {_PAINTINGS[language]}"
+
+    fee = None
+    if venue.type != VenueType.festival:
+        fee = fee_text(offer, language)
+    missing = [r["item"] for r in brief["requested"] if not r["in_email"]]
+    epk = (profile.epk_url or "").strip()
+    epk_gap = "lien du dossier de presse" if language == "fr" else "press kit link"
+    parts = [
+        f"{words['hello']} {contact}," if contact else f"{words['hello']},",
+        brief["hook"],
+        who_we_are,
+        _videos(profile, language),
+        words["epk"] + (epk or f"[{words['gap']}{epk_gap}]"),
+        "\n".join(f"[{words['gap']}{item}]" for item in missing),
+        f"{words['fee']}{fee}." if fee else None,
+        _question(venue, brief, offer, language, today),
+        words["bye"],
+        "\n".join(
+            line.strip()
+            for line in (
+                profile.signature_name,
+                band_name,
+                profile.phone,
+                profile.email,
+            )
+            if line and line.strip()
+        ),
+    ]
+    body = "\n\n".join(part for part in parts if part)
+    return _subject(venue, band_name, modern, language), body

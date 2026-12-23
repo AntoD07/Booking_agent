@@ -1,8 +1,10 @@
 import type {
   Artist,
   BandProfile,
+  DraftJob,
   DraftStatus,
   EmailDraft,
+  Offer,
   ResearchRun,
   Suggestion,
   Venue,
@@ -23,7 +25,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!response.ok) {
     const detail = await response.json().catch(() => null);
-    throw new Error(detail?.detail ?? `Request failed (${response.status})`);
+    // Validation errors come as a list; show the first one's message.
+    const reason = detail?.detail;
+    const text = Array.isArray(reason) ? reason[0]?.msg : reason;
+    throw new Error(text ?? `Request failed (${response.status})`);
   }
   if (response.status === 204) {
     return undefined as T;
@@ -253,9 +258,20 @@ export function fetchDrafts(venueId: number): Promise<EmailDraft[]> {
   return request(`/api/venues/${venueId}/drafts`);
 }
 
-/** Draft a pitch email from the band template (may take a few seconds). */
-export function generateDraft(venueId: number): Promise<EmailDraft> {
-  return request(`/api/venues/${venueId}/drafts`, { method: "POST" });
+/** Research the venue and draft a pitch in the background; poll the job. */
+export function startDraft(
+  venueId: number,
+  offer: Offer | null,
+  force: boolean,
+): Promise<DraftJob> {
+  return request(`/api/venues/${venueId}/drafts`, {
+    method: "POST",
+    body: JSON.stringify({ offer, force }),
+  });
+}
+
+export function fetchDraftJob(jobId: string): Promise<DraftJob> {
+  return request(`/api/draft-jobs/${jobId}`);
 }
 
 export function updateDraft(

@@ -558,6 +558,9 @@ export default function VenueSheet({
             <DraftPanel
               venueId={venue.id}
               contactEmail={venue.contact_email}
+              // Festivals ask for an edition; everyone else gets our terms.
+              hasOffer={venue.type !== "festival"}
+              savedOffer={venue.offer}
               onVenueChanged={onVenueChanged}
               onUnauthorized={onUnauthorized}
             />

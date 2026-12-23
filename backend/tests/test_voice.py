@@ -2,11 +2,9 @@
 
 from types import SimpleNamespace
 
-import anthropic
-import httpx2
 import pytest
 
-from app import discovery, drafting, enrichment
+from app import brief, discovery, enrichment
 from app.db import SessionLocal
 from app.models import Band, Venue, VenueType
 from app.voice import DEFAULT_TONE, Voice, default_about, load_voice
@@ -22,14 +20,14 @@ def sent_prompts(monkeypatch):
 
     def fake(client, messages, note=None, deadline=None, **kwargs):
         prompts.append(messages[0]["content"])
-        reply = '```json\n{"personalisation": "Une phrase.", "source": null}\n```'
+        reply = '```json\n{"fit": "good"}\n```'
         if "JSON array" in prompts[-1]:
             reply = "```json\n[]\n```"
         return SimpleNamespace(
             stop_reason="end_turn", content=[SimpleNamespace(type="text", text=reply)]
         )
 
-    for module in (discovery, drafting, enrichment):
+    for module in (discovery, brief, enrichment):
         monkeypatch.setattr(module, "_create_message", fake)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     return prompts
@@ -61,7 +59,7 @@ def test_another_band_never_inherits_our_story(client):
     assert "Tonic" not in voice.about and "Tonic" not in voice.tone
 
 
-def test_draft_uses_the_edited_voice(auth_client, band, sent_prompts):
+def test_draft_uses_the_edited_voice(auth_client, band, draft_for, sent_prompts):
     auth_client.put("/api/band-profile", json={"about": VOICE.about, "tone": VOICE.tone})
     with SessionLocal() as db:
         venue = Venue(
@@ -70,8 +68,7 @@ def test_draft_uses_the_edited_voice(auth_client, band, sent_prompts):
         db.add(venue)
         db.commit()
         venue_id = venue.id
-    draft = auth_client.post(f"/api/venues/{venue_id}/drafts").json()
-    assert "Une phrase." in draft["body"]
+    assert draft_for(venue_id)["status"] == "done"
     (prompt,) = sent_prompts
     assert VOICE.about in prompt and VOICE.tone in prompt
     assert DEFAULT_TONE not in prompt
@@ -99,26 +96,3 @@ def test_scans_and_accept_use_the_edited_voice(auth_client, sent_prompts):
     assert len(sent_prompts) == 3
     assert all(VOICE.about in prompt for prompt in sent_prompts)
     assert VOICE.tone in sent_prompts[2]  # the one that writes research notes
-
-
-def test_opening_line_falls_back_when_its_model_is_refused(client, band, monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    asked: list[str] = []
-
-    def fake(client, messages, note=None, deadline=None, model=None):
-        asked.append(model)
-        if model == drafting.HOOK_MODEL:
-            request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
-            raise anthropic.BadRequestError(
-                "retention", response=httpx2.Response(400, request=request), body=None
-            )
-        text = '```json\n{"personalisation": "Une phrase.", "source": null}\n```'
-        return SimpleNamespace(
-            stop_reason="end_turn", content=[SimpleNamespace(type="text", text=text)]
-        )
-
-    monkeypatch.setattr(drafting, "_create_message", fake)
-    venue = Venue(name="Jazz au Lac", type=VenueType.festival, band_id=band.id)
-    line, _, _ = drafting._research_personalisation(venue, "fr")
-    assert line == "Une phrase."
-    assert asked == [drafting.HOOK_MODEL, discovery.DISCOVERY_MODEL]

@@ -49,3 +49,16 @@ def auth_client(client, band):
     )
     assert response.status_code == 200
     return client
+
+
+@pytest.fixture()
+def draft_for(auth_client):
+    """Draft a pitch and return the finished job (TestClient runs background
+    tasks before the request returns)."""
+
+    def run(venue_id: int, **payload) -> dict:
+        started = auth_client.post(f"/api/venues/{venue_id}/drafts", json=payload)
+        assert started.status_code == 202, started.text
+        return auth_client.get(f"/api/draft-jobs/{started.json()['job_id']}").json()
+
+    return run

@@ -244,6 +244,8 @@ class BandProfileOut(BaseModel):
     video1_url: str | None
     video2_url: str | None
     epk_url: str | None
+    live_video_url: str | None
+    live_video_title: str | None
     video1_title: str | None
     video2_title: str | None
     # The band's introductions: own ones (only what was changed) and defaults.
@@ -275,6 +277,8 @@ class BandProfileUpdate(BaseModel):
     video1_url: str | None = None
     video2_url: str | None = None
     epk_url: str | None = None
+    live_video_url: str | None = Field(default=None, max_length=500)
+    live_video_title: str | None = Field(default=None, max_length=200)
     video1_title: str | None = Field(default=None, max_length=200)
     video2_title: str | None = Field(default=None, max_length=200)
     presentations: dict[PresentationKey, str] | None = None
@@ -286,7 +290,7 @@ class BandProfileUpdate(BaseModel):
     tone: str | None = Field(default=None, max_length=10000)
     members: list[str] | None = None
 
-    @field_validator("video1_url", "video2_url")
+    @field_validator("live_video_url", "video1_url", "video2_url")
     @classmethod
     def _without_tracking(cls, value: str | None) -> str | None:
         return clean_url(value) if value else value

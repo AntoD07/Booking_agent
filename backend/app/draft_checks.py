@@ -7,6 +7,9 @@ from app.schemas import DraftCheck
 MAX_WORDS = 200
 MAX_LINKS = 3  # two videos and the press kit
 
+# Said next to every video that is not a live recording.
+STUDIO_MENTIONS = {"fr": "filmé dans notre studio", "en": "filmed in our studio"}
+
 _URL = re.compile(r"https?://\S+")
 # "[CHAMP À COMPLÉTER : …]" and any other bracketed gap.
 _GAP = re.compile(r"\[[^\[\]\n]{2,}\]")
@@ -26,6 +29,19 @@ def count_words(body: str) -> int:
     """Words in the message, leaving out links and the signature."""
     text = _URL.sub(" ", _message_part(body))
     return sum(1 for word in text.split() if any(c.isalnum() for c in word))
+
+
+def _studio_videos_are_labelled(body: str, urls: list[str]) -> bool:
+    """Each studio video says so on its line, and none is called live."""
+    for line in body.split("\n"):
+        if not any(url in line for url in urls):
+            continue
+        text = _URL.sub(" ", line).casefold()
+        if not any(mention in text for mention in STUDIO_MENTIONS.values()):
+            return False
+        if re.search(r"\blive\b", text):
+            return False
+    return True
 
 
 def check_draft(
@@ -54,6 +70,10 @@ def check_draft(
             code="gaps", ok=not gaps, blocking=True, detail=" ".join(gaps) or None
         ),
     ]
+    urls = (brief or {}).get("studio_urls")
+    if urls:
+        labelled = _studio_videos_are_labelled(body, urls)
+        checks.append(DraftCheck(code="studio", ok=labelled, blocking=True))
     if hook and hook in body:
         checks.append(
             DraftCheck(code="source", ok=bool(source), blocking=True, detail=source)

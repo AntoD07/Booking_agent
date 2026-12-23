@@ -98,6 +98,8 @@ def _profile_out(profile: BandProfile) -> BandProfileOut:
         video1_url=profile.video1_url,
         video2_url=profile.video2_url,
         epk_url=profile.epk_url,
+        live_video_url=profile.live_video_url,
+        live_video_title=profile.live_video_title,
         video1_title=profile.video1_title,
         video2_title=profile.video2_title,
         presentations=profile.presentations or {},
@@ -213,6 +215,7 @@ def _run_draft(
                 voice_of(profile),
                 _pitch_model(profile),
                 introduction=drafting.presentation(profile, True, language),
+                has_live_video=bool((profile.live_video_url or "").strip()),
                 with_fee=bool(offer.fee_min or offer.fee_max),
                 api_key=api_key,
                 progress=lambda note: _update_job(job_id, note=note),
@@ -236,6 +239,8 @@ def _run_draft(
                 _update_job(job_id, status="warned", message=found["fit_reason"])
                 return
             subject, body = drafting.assemble(venue, profile, found)
+            # For the checks: these must never pass for live recordings.
+            found = {**found, "studio_urls": drafting.studio_urls(profile)}
             draft = EmailDraft(
                 band_id=band_id,
                 venue_id=venue_id,

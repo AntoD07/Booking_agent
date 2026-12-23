@@ -2,6 +2,8 @@
 
 from types import SimpleNamespace
 
+import anthropic
+import httpx2
 import pytest
 
 from app import discovery, drafting, enrichment
@@ -97,3 +99,26 @@ def test_scans_and_accept_use_the_edited_voice(auth_client, sent_prompts):
     assert len(sent_prompts) == 3
     assert all(VOICE.about in prompt for prompt in sent_prompts)
     assert VOICE.tone in sent_prompts[2]  # the one that writes research notes
+
+
+def test_opening_line_falls_back_when_its_model_is_refused(client, band, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    asked: list[str] = []
+
+    def fake(client, messages, note=None, deadline=None, model=None):
+        asked.append(model)
+        if model == drafting.HOOK_MODEL:
+            request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+            raise anthropic.BadRequestError(
+                "retention", response=httpx2.Response(400, request=request), body=None
+            )
+        text = '```json\n{"personalisation": "Une phrase.", "source": null}\n```'
+        return SimpleNamespace(
+            stop_reason="end_turn", content=[SimpleNamespace(type="text", text=text)]
+        )
+
+    monkeypatch.setattr(drafting, "_create_message", fake)
+    venue = Venue(name="Jazz au Lac", type=VenueType.festival, band_id=band.id)
+    line, _, _ = drafting._research_personalisation(venue, "fr")
+    assert line == "Une phrase."
+    assert asked == [drafting.HOOK_MODEL, discovery.DISCOVERY_MODEL]

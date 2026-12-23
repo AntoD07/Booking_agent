@@ -25,6 +25,7 @@ import anthropic
 
 from app.config import anthropic_api_key
 from app.discovery import (
+    DISCOVERY_MODEL,
     MAX_CONTINUATIONS,
     REQUEST_TIMEOUT_SECONDS,
     DiscoveryError,
@@ -39,6 +40,10 @@ logger = logging.getLogger(__name__)
 # Drafting one hook is a single-venue lookup, so keep the whole web-search
 # turn short — it runs inside the request, not as a background job.
 DRAFT_MAX_SECONDS = 90.0
+
+# The opening line is the one text a programmer reads first, and it costs a
+# single call per draft, so it gets the stronger writer.
+HOOK_MODEL = "claude-opus-5-6"
 
 # The season we are booking; used for the subject and the default date line
 # when the venue carries no more specific year. Bump when the season rolls over.
@@ -339,6 +344,19 @@ def _appearances_text(venue: Venue, language: str) -> str:
     return "aucun connu" if language == "fr" else "none on record"
 
 
+def _ask_for_hook(
+    client: anthropic.Anthropic, prompt: str, deadline: float, model: str
+) -> anthropic.types.Message:
+    messages: list = [{"role": "user", "content": prompt}]
+    response = _create_message(client, messages, None, deadline, model=model)
+    for _ in range(MAX_CONTINUATIONS):
+        if response.stop_reason != "pause_turn":
+            break
+        messages = messages + [{"role": "assistant", "content": response.content}]
+        response = _create_message(client, messages, None, deadline, model=model)
+    return response
+
+
 def _research_personalisation(
     venue: Venue,
     language: str,
@@ -378,14 +396,18 @@ def _research_personalisation(
         max_retries=1,
     )
     deadline = time.monotonic() + DRAFT_MAX_SECONDS
-    messages: list = [{"role": "user", "content": prompt}]
     try:
-        response = _create_message(client, messages, None, deadline)
-        for _ in range(MAX_CONTINUATIONS):
-            if response.stop_reason != "pause_turn":
-                break
-            messages = messages + [{"role": "assistant", "content": response.content}]
-            response = _create_message(client, messages, None, deadline)
+        try:
+            response = _ask_for_hook(client, prompt, deadline, HOOK_MODEL)
+        except (
+            anthropic.BadRequestError,
+            anthropic.PermissionDeniedError,
+            anthropic.NotFoundError,
+        ) as exc:
+            # Not every account may use this model (it requires 30-day data
+            # retention). Better a line from the research model than none.
+            logger.warning("drafting: %s refused (%s), retrying", HOOK_MODEL, exc)
+            response = _ask_for_hook(client, prompt, deadline, DISCOVERY_MODEL)
     except (DiscoveryError, anthropic.APIError) as exc:
         logger.warning("drafting: hook search failed (%s) — using placeholder", exc)
         return placeholder, None, []

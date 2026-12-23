@@ -21,7 +21,6 @@ from sqlalchemy.orm import Session
 
 from app.config import anthropic_api_key
 from app.discovery import (
-    DISCOVERY_MODEL,
     MAX_CONTINUATIONS,
     REQUEST_TIMEOUT_SECONDS,
     DiscoveryError,

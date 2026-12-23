@@ -24,8 +24,9 @@ from app.voice import DEFAULT_VOICE, Voice
 
 logger = logging.getLogger(__name__)
 
-# Model for every LLM call (scans and Search & fill enrichment).
-DISCOVERY_MODEL = "claude-sonnet-5"
+# Model for research: scans, accept-time research and Search & fill. The
+# opening line of a pitch has its own (see app.drafting.HOOK_MODEL).
+DISCOVERY_MODEL = "claude-sonnet-5-6"
 # Kept small on purpose: each search triggers extra server-side filtering
 # steps, and a scan must finish comfortably inside SCAN_MAX_SECONDS.
 MAX_WEB_SEARCHES = 6
@@ -186,6 +187,7 @@ def _create_message(
     messages: list,
     note: "Progress | None" = None,
     deadline: float | None = None,
+    model: str = DISCOVERY_MODEL,
 ) -> anthropic.types.Message:
     # Streamed because a web-search turn runs for minutes: a non-streaming
     # request sits idle the whole time and dies on connection timeouts,
@@ -194,7 +196,7 @@ def _create_message(
     # scan-wide deadline mid-turn.
     steps = 0
     with client.messages.stream(
-        model=DISCOVERY_MODEL,
+        model=model,
         # Thinking counts against this too; leave generous headroom so the
         # final JSON list never gets cut off mid-reply.
         max_tokens=16000,

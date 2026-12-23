@@ -240,7 +240,7 @@ def _run_draft(
                 return
             subject, body = drafting.assemble(venue, profile, found)
             # For the checks: these must never pass for live recordings.
-            found = {**found, "studio_urls": drafting.studio_urls(profile)}
+            found = {**found, "videos": drafting.studio_videos(profile)}
             draft = EmailDraft(
                 band_id=band_id,
                 venue_id=venue_id,

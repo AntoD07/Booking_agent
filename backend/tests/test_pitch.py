@@ -131,7 +131,7 @@ def test_email_order_length_links_and_signature():
         FOUND["hook"],
         "Nous sommes Gipsy Tonic",
         "- Un (filmé dans notre studio) : https://www.youtube.com/watch?v=0Fq7dg52E0w\n",
-        "- Teaser de l'album Mixology (filmé dans notre studio) : "
+        "- Teaser de l'album Mixology : "
         "https://www.youtube.com/watch?v=tdThXfaYVe8\n",
         "https://www.gipsytonic.com/epk",
         "Auriez-vous une date pour nous entre mars et mai 2027, "
@@ -167,11 +167,12 @@ def test_live_video_takes_the_studio_ones_place():
     assert "Deux vidéos :\n- Au club : https://youtu.be/live\n- Teaser" in body
     assert "0Fq7dg52E0w" not in body
     english = _pitch(country="Italy")[1]
-    assert "Mixology album teaser (filmed in our studio): " in english
+    assert "(filmed in our studio): https" in english
+    assert "Mixology album teaser: https" in english
 
 
 def test_studio_video_can_never_pass_for_live():
-    found = {**_brief(), "studio_urls": ["https://youtu.be/a"]}
+    found = {**_brief(), "videos": {"studio": "https://youtu.be/a", "teaser": "https://youtu.be/t"}}
 
     def ok(line):
         checks = {c.code: c for c in check_draft("s", line, None, found)}
@@ -181,6 +182,8 @@ def test_studio_video_can_never_pass_for_live():
     assert ok("- Un (filmé dans notre studio) : https://youtu.be/a")
     assert not ok("- Un : https://youtu.be/a")
     assert not ok("- Live (filmé dans notre studio) : https://youtu.be/a")
+    assert ok("- Teaser : https://youtu.be/t")
+    assert not ok("- Teaser live : https://youtu.be/t")
     assert ok("- Un live : https://youtu.be/b")
 
 

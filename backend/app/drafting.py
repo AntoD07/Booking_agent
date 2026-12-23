@@ -229,10 +229,12 @@ def _question(
     return f"Would you have a date for us {when}?"
 
 
-def studio_urls(profile: BandProfile) -> list[str]:
+def studio_videos(profile: BandProfile) -> dict[str, str | None]:
     """The videos that are not live, as they appear in an email."""
-    urls = (profile.video1_url, profile.video2_url)
-    return [clean_url(url) for url in urls if url and url.strip()]
+    return {
+        "studio": clean_url(profile.video1_url or "") or None,
+        "teaser": clean_url(profile.video2_url or "") or None,
+    }
 
 
 def _videos(profile: BandProfile, language: str) -> str:
@@ -248,7 +250,7 @@ def _videos(profile: BandProfile, language: str) -> str:
     first = (profile.video1_url, profile.video1_title, words["studio"])
     if (profile.live_video_url or "").strip():
         first = (profile.live_video_url, profile.live_video_title, "")
-    second = (profile.video2_url, profile.video2_title or teaser, words["studio"])
+    second = (profile.video2_url, profile.video2_title or teaser, "")
     lines = [
         f"- {(title or '').strip() or missing}{mention}"
         f"{words['colon']}{clean_url(url)}"

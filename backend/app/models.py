@@ -228,7 +228,7 @@ class BandProfile(Base):
     website: Mapped[str | None] = mapped_column(String(200))
     instagram: Mapped[str | None] = mapped_column(String(120))
     # A studio video, the album teaser, and the EPK link. Neither video is
-    # live: the email always says they were filmed in our studio.
+    # live: the email always says the first was filmed in our studio.
     video1_url: Mapped[str | None] = mapped_column(String(500))
     video2_url: Mapped[str | None] = mapped_column(String(500))
     epk_url: Mapped[str | None] = mapped_column(String(500))

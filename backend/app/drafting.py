@@ -99,7 +99,7 @@ avec une formation atypique (deux guitares manouches, clarinette et basse \
 électrique) : un hommage à Coltrane, Lee Morgan et Django dans un son qui \
 parle autant aux amateurs de manouche qu'au public jazz plus large.
 
-On sort notre premier album, Mixology, en septembre 2026. Huit relectures \
+Notre premier album, Mixology, est sorti en septembre 2026. Huit relectures \
 acoustiques, du hard bop des années 60 aux compositions de Django, \
 enregistrées dans notre studio R-26 à Lausanne. L'album est aussi un projet \
 visuel : la peintre Tara Harris (Birmingham) a transposé chacun des huit \
@@ -133,7 +133,7 @@ with an unconventional lineup (two manouche guitars, clarinet and electric \
 bass): a tribute to Coltrane, Lee Morgan and Django, in a sound that \
 resonates with manouche lovers and the broader jazz audience alike.
 
-Our debut album, Mixology, is out in September 2026. Eight acoustic \
+Our debut album, Mixology, came out in September 2026. Eight acoustic \
 reinterpretations, from 1960s hard bop to Django's own compositions, recorded \
 at our R-26 studio in Lausanne. The album is also a visual project: painter \
 Tara Harris (Birmingham) translated each of the eight tracks into an original \

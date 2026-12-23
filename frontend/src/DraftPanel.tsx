@@ -141,7 +141,9 @@ export default function DraftPanel({
   const dirty =
     active !== null && (subject !== active.subject || body !== active.body);
   const incomplete =
-    active !== null && active.checks.some((c) => c.blocking && !c.ok);
+    active !== null &&
+    active.status === "draft" && // approving it accepted what was missing
+    active.checks.some((c) => c.blocking && !c.ok);
   // The controls ran on the saved text, so only that text may leave.
   const locked = dirty || incomplete;
   const lockedReason = dirty
@@ -274,6 +276,19 @@ export default function DraftPanel({
     }
   }
 
+  /** Approve; on an incomplete email, only once the user has confirmed. */
+  function approve() {
+    if (!active) return;
+    if (incomplete) {
+      const problems = active.checks
+        .filter((c) => c.blocking && !c.ok)
+        .map((c) => `- ${t(`draftCheck.${c.code}.ko`, { detail: c.detail ?? "" })}`)
+        .join("\n");
+      if (!window.confirm(t("draftPanel.approveAnyway", { problems }))) return;
+    }
+    setStatus("approved");
+  }
+
   async function setStatus(status: DraftStatus) {
     if (!active) return;
     setBusy(true);
@@ -282,6 +297,7 @@ export default function DraftPanel({
       // Persist any pending edits along with the status change.
       const updated = await updateDraft(active.id, {
         status,
+        override: status === "approved" && incomplete,
         ...(dirty ? { subject, body } : {}),
       });
       setDrafts((current) =>
@@ -406,9 +422,9 @@ export default function DraftPanel({
                   <button
                     type="button"
                     className="draft-approve"
-                    disabled={busy || locked}
+                    disabled={busy || dirty}
                     title={lockedReason}
-                    onClick={() => setStatus("approved")}
+                    onClick={approve}
                   >
                     {t("draftPanel.markApproved")}
                   </button>

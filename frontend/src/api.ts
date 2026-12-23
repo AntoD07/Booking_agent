@@ -276,7 +276,13 @@ export function fetchDraftJob(jobId: string): Promise<DraftJob> {
 
 export function updateDraft(
   draftId: number,
-  patch: { subject?: string; body?: string; status?: DraftStatus },
+  patch: {
+    subject?: string;
+    body?: string;
+    status?: DraftStatus;
+    /** Approve despite failed checks. */
+    override?: boolean;
+  },
 ): Promise<EmailDraft> {
   return request(`/api/drafts/${draftId}`, {
     method: "PATCH",

@@ -84,6 +84,19 @@
   gap: 0.75rem;
 }
 
+.band-template-head label {
+  font-size: 0.85rem;
+  color: var(--ink-soft);
+}
+
+.band-text + .band-text {
+  margin-top: 1.25rem;
+}
+
+.band-text textarea {
+  line-height: 1.6;
+}
+
 .band-template-reset {
   background: none;
   border: none;

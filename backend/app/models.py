@@ -229,6 +229,10 @@ class BandProfile(Base):
     # still tracks changes to the default.
     template_fr: Mapped[str | None] = mapped_column(Text)
     template_en: Mapped[str | None] = mapped_column(Text)
+    # What Claude is told about the band, and how it should write. NULL means
+    # "use the default from app.voice".
+    about: Mapped[str | None] = mapped_column(Text)
+    tone: Mapped[str | None] = mapped_column(Text)
     # The band's members, offered as the "who's editing" picker after login.
     members: Mapped[list | None] = mapped_column(JSON)
 

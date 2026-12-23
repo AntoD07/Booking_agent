@@ -29,6 +29,7 @@ from app.discovery import (
     _extract_json_array,
 )
 from app.models import Artist, ResearchFinding, ResearchRun, Venue, VenueType
+from app.voice import DEFAULT_VOICE, Voice
 
 logger = logging.getLogger(__name__)
 
@@ -78,9 +79,13 @@ _FIELD_MAX_LEN = {
 }
 
 _PROMPT = """\
-We are a gypsy jazz (jazz manouche) quartet booking our 2027 season across
-Europe. Today is {today}. Below are venues and festivals from our booking
-pipeline with incomplete or possibly outdated information:
+About us, in our own words:
+<about>
+{about}
+</about>
+
+We are booking our 2027 season across Europe. Today is {today}. Below are
+venues and festivals from our booking pipeline with incomplete or possibly outdated information:
 
 {venues_json}
 
@@ -121,6 +126,12 @@ Rules:
   "Curated (no open call)" — not a paragraph. Put any detail in a "note".
 - Keep field values concise; long explanations belong in a "note".
 - Skip fields you found nothing reliable for; do not pad.
+- Write each "note" the way a bandmate would jot it down for the others:
+  plain, short and factual. Follow the writing style in these instructions (the
+  parts about what to mention in an email do not apply here):
+  <instructions>
+{tone}
+  </instructions>
 
 End your reply with ONLY a JSON array inside a ```json code fence, one
 object per finding, with exactly these keys:
@@ -234,6 +245,7 @@ def research_batch(
     progress: Progress | None = None,
     api_key: str | None = None,
     reference_artists: list[str] | None = None,
+    voice: Voice = DEFAULT_VOICE,
 ) -> list[dict]:
     """One Claude call researching a batch of venues; returns raw findings."""
     started = time.monotonic()
@@ -246,6 +258,8 @@ def research_batch(
             progress(stamped)
 
     prompt = _PROMPT.format(
+        about=voice.about,
+        tone=voice.tone,
         today=date.today().isoformat(),
         venues_json=json.dumps(venues_payload, ensure_ascii=False, indent=1),
         prev1=TARGET_SEASON_YEAR - 1,

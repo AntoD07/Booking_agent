@@ -43,7 +43,7 @@ def test_run_applies_findings_under_confidence_rules(auth_client, band, monkeypa
         )
         ids = {"empty": empty.id, "protected": protected.id, "old": refreshable.id}
 
-    def fake_batch(payload, progress=None, api_key=None, reference_artists=None):
+    def fake_batch(payload, progress=None, api_key=None, reference_artists=None, voice=None):
         assert {item["id"] for item in payload} >= set(ids.values())
         return [
             {
@@ -146,7 +146,7 @@ def test_stale_running_run_is_failed_on_start(auth_client, band, monkeypatch):
         db.commit()
         stale_id = stale.id
     monkeypatch.setattr(
-        enrichment, "research_batch", lambda p, progress=None, api_key=None, reference_artists=None: []
+        enrichment, "research_batch", lambda p, progress=None, api_key=None, reference_artists=None, voice=None: []
     )
     response = auth_client.post("/api/research/runs")
     assert response.status_code == 202
@@ -372,7 +372,7 @@ def test_runs_list_returns_findings(auth_client, band, monkeypatch):
     monkeypatch.setattr(
         enrichment,
         "research_batch",
-        lambda p, progress=None, api_key=None, reference_artists=None: [
+        lambda p, progress=None, api_key=None, reference_artists=None, voice=None: [
             {
                 "venue_id": vid,
                 "field": "website",
@@ -462,7 +462,7 @@ def test_run_targets_the_requested_venue_only(auth_client, band, monkeypatch):
 
     seen = {}
 
-    def fake_batch(payload, progress=None, api_key=None, reference_artists=None):
+    def fake_batch(payload, progress=None, api_key=None, reference_artists=None, voice=None):
         seen["ids"] = [item["id"] for item in payload]
         return [
             {

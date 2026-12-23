@@ -150,7 +150,7 @@ def test_generate_personalisation_and_source_from_claude(
     monkeypatch.setattr(
         drafting,
         "_research_personalisation",
-        lambda venue, language, api_key=None: (
+        lambda venue, language, api_key=None, voice=None: (
             "J'ai vu que vous aviez programmé le Rosenberg Trio.",
             "https://django-fest.example/2026-lineup",
             [

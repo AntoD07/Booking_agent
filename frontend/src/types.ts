@@ -165,6 +165,11 @@ export interface BandProfile {
   /** Current defaults (read-only), for pre-filling the editor and resetting. */
   default_template_fr: string;
   default_template_en: string;
+  /** What Claude is told about the band and how to write; same null rule. */
+  about: string | null;
+  tone: string | null;
+  default_about: string;
+  default_tone: string;
   members: string[];
 }
 

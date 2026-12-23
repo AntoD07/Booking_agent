@@ -33,6 +33,68 @@ const EMPTY_FORM: FormState = {
   epk_url: "",
 };
 
+/** Texts that follow a server-side default until the band changes them. */
+const TEXT_KEYS = ["about", "tone", "template_fr", "template_en"] as const;
+type TextKey = (typeof TEXT_KEYS)[number];
+type Texts = Record<TextKey, string>;
+
+const EMPTY_TEXTS: Texts = { about: "", tone: "", template_fr: "", template_en: "" };
+
+interface DefaultedTextProps {
+  id: string;
+  label: string;
+  hint?: string;
+  resetLabel: string;
+  rows: number;
+  maxLength?: number;
+  value: string;
+  fallback: string;
+  onChange: (value: string) => void;
+}
+
+/** A long text with its default one click away. The reset button stays outside
+ * the <label>: inside, clicking the label's own words would trigger it. */
+function DefaultedText({
+  id,
+  label,
+  hint,
+  resetLabel,
+  rows,
+  maxLength,
+  value,
+  fallback,
+  onChange,
+}: DefaultedTextProps) {
+  return (
+    <div className="field field-wide band-text">
+      <div className="band-template-head">
+        <label htmlFor={id}>{label}</label>
+        <button
+          type="button"
+          className="band-template-reset"
+          onClick={() => onChange(fallback)}
+          disabled={value.trim() === fallback.trim()}
+        >
+          {resetLabel}
+        </button>
+      </div>
+      {hint && (
+        <small className="field-hint" id={`${id}-hint`}>
+          {hint}
+        </small>
+      )}
+      <textarea
+        id={id}
+        aria-describedby={hint ? `${id}-hint` : undefined}
+        rows={rows}
+        maxLength={maxLength}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </div>
+  );
+}
+
 function parseMembers(text: string): string[] {
   return text
     .split(",")
@@ -46,11 +108,9 @@ export default function BandProfileSheet({
 }: BandProfileSheetProps) {
   const t = useT();
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
-  // The two editable bodies, and the current defaults for "reset".
-  const [templateFr, setTemplateFr] = useState("");
-  const [templateEn, setTemplateEn] = useState("");
-  const [defaultFr, setDefaultFr] = useState("");
-  const [defaultEn, setDefaultEn] = useState("");
+  // The editable long texts, and their current defaults for "reset".
+  const [texts, setTexts] = useState<Texts>(EMPTY_TEXTS);
+  const [defaults, setDefaults] = useState<Texts>(EMPTY_TEXTS);
   // Members edited as a comma-separated line; parsed to a list on save.
   const [membersText, setMembersText] = useState("");
   const [loading, setLoading] = useState(true);
@@ -80,11 +140,20 @@ export default function BandProfileSheet({
           video2_url: profile.video2_url ?? "",
           epk_url: profile.epk_url ?? "",
         });
-        setDefaultFr(profile.default_template_fr);
-        setDefaultEn(profile.default_template_en);
-        // Show the band's own body, or the default when it still tracks it.
-        setTemplateFr(profile.template_fr ?? profile.default_template_fr);
-        setTemplateEn(profile.template_en ?? profile.default_template_en);
+        const base: Texts = {
+          about: profile.default_about,
+          tone: profile.default_tone,
+          template_fr: profile.default_template_fr,
+          template_en: profile.default_template_en,
+        };
+        setDefaults(base);
+        // Show the band's own text, or the default when it still tracks it.
+        setTexts({
+          about: profile.about ?? base.about,
+          tone: profile.tone ?? base.tone,
+          template_fr: profile.template_fr ?? base.template_fr,
+          template_en: profile.template_en ?? base.template_en,
+        });
         setMembersText((profile.members ?? []).join(", "));
         setLoading(false);
       })
@@ -105,14 +174,28 @@ export default function BandProfileSheet({
     setSaved(false);
   }
 
+  /** The props a DefaultedText needs to edit one of the long texts. */
+  function textProps(key: TextKey) {
+    return {
+      id: `band-${key}`,
+      value: texts[key],
+      fallback: defaults[key],
+      resetLabel: t("bandProfile.resetDefault"),
+      onChange: (value: string) => {
+        setTexts((current) => ({ ...current, [key]: value }));
+        setSaved(false);
+      },
+    };
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
     setError(null);
     const text = (value: string) => value.trim() || null;
-    // Store null (track the default) when the body is unchanged from it.
-    const templatePatch = (value: string, base: string) =>
-      value.trim() === base.trim() ? null : value;
+    // Store null (track the default) when a text is unchanged from it.
+    const ownText = (key: TextKey) =>
+      texts[key].trim() === defaults[key].trim() ? null : texts[key];
     try {
       await updateBandProfile({
         band_name: form.band_name.trim(),
@@ -124,8 +207,10 @@ export default function BandProfileSheet({
         video1_url: text(form.video1_url),
         video2_url: text(form.video2_url),
         epk_url: text(form.epk_url),
-        template_fr: templatePatch(templateFr, defaultFr),
-        template_en: templatePatch(templateEn, defaultEn),
+        about: ownText("about"),
+        tone: ownText("tone"),
+        template_fr: ownText("template_fr"),
+        template_en: ownText("template_en"),
         members: parseMembers(membersText),
       });
       setBusy(false);
@@ -270,62 +355,40 @@ export default function BandProfileSheet({
             </fieldset>
 
             <fieldset className="sheet-section">
+              <legend className="sheet-legend">{t("bandProfile.voiceLegend")}</legend>
+              <DefaultedText
+                {...textProps("about")}
+                label={t("bandProfile.about")}
+                hint={t("bandProfile.aboutHint")}
+                rows={12}
+                maxLength={5000}
+              />
+              <DefaultedText
+                {...textProps("tone")}
+                label={t("bandProfile.tone")}
+                hint={t("bandProfile.toneHint")}
+                rows={14}
+                maxLength={5000}
+              />
+            </fieldset>
+
+            <fieldset className="sheet-section">
               <legend className="sheet-legend">
                 {t("bandProfile.templateLegend")}
               </legend>
               <p className="draft-source" style={{ margin: "0 0 0.6rem" }}>
                 {t("bandProfile.templateHint")}
               </p>
-              <label className="field field-wide">
-                <span className="band-template-head">
-                  {t("bandProfile.templateFr")}
-                  <button
-                    type="button"
-                    className="band-template-reset"
-                    onClick={() => {
-                      setTemplateFr(defaultFr);
-                      setSaved(false);
-                    }}
-                    disabled={templateFr.trim() === defaultFr.trim()}
-                  >
-                    {t("bandProfile.resetDefault")}
-                  </button>
-                </span>
-                <textarea
-                  className="draft-body"
-                  rows={16}
-                  value={templateFr}
-                  onChange={(e) => {
-                    setTemplateFr(e.target.value);
-                    setSaved(false);
-                  }}
-                />
-              </label>
-              <label className="field field-wide">
-                <span className="band-template-head">
-                  {t("bandProfile.templateEn")}
-                  <button
-                    type="button"
-                    className="band-template-reset"
-                    onClick={() => {
-                      setTemplateEn(defaultEn);
-                      setSaved(false);
-                    }}
-                    disabled={templateEn.trim() === defaultEn.trim()}
-                  >
-                    {t("bandProfile.resetDefault")}
-                  </button>
-                </span>
-                <textarea
-                  className="draft-body"
-                  rows={16}
-                  value={templateEn}
-                  onChange={(e) => {
-                    setTemplateEn(e.target.value);
-                    setSaved(false);
-                  }}
-                />
-              </label>
+              <DefaultedText
+                {...textProps("template_fr")}
+                label={t("bandProfile.templateFr")}
+                rows={16}
+              />
+              <DefaultedText
+                {...textProps("template_en")}
+                label={t("bandProfile.templateEn")}
+                rows={16}
+              />
             </fieldset>
 
             {error && <p className="sheet-error">{error}</p>}

@@ -20,6 +20,7 @@ import anthropic
 
 from app.config import anthropic_api_key
 from app.models import VenueType
+from app.voice import DEFAULT_VOICE, Voice
 
 logger = logging.getLogger(__name__)
 
@@ -40,9 +41,13 @@ SCAN_MAX_SECONDS = 600.0
 MAX_CONTINUATIONS = 5
 
 _PROMPT = """\
-We are a gypsy jazz (jazz manouche) quartet booking our 2027 season in
-Europe. Find European venues, festivals, jazz clubs, bars, and cultural
-centers where the following reference artist(s) have played, focusing on
+About us, in our own words:
+<about>
+{about}
+</about>
+
+We are booking our 2027 season in Europe. Find European venues, festivals,
+jazz clubs, bars, and cultural centers where the following reference artist(s) have played, focusing on
 the manouche/swing circuit: {artists}.
 
 Use web search to find real, verifiable appearances — concert listings,
@@ -67,9 +72,13 @@ Do not invent venues; only include places you found evidence for.
 """
 
 _GENERAL_PROMPT = """\
-We are a gypsy jazz (jazz manouche) quartet booking our 2027 season in
-Europe. Find {what} in {region}{period_clause} that could book a band
-like ours — places with a jazz, swing, or acoustic-music programme.
+About us, in our own words:
+<about>
+{about}
+</about>
+
+We are booking our 2027 season in Europe. Find {what} in
+{region}{period_clause} that could book a band like ours — places with a jazz, swing, or acoustic-music programme.
 
 Use web search to find real, current listings — festival calendars, venue
 programmes, cultural agendas, event announcements. Only include places in
@@ -89,9 +98,13 @@ Do not invent venues; only include places you found evidence for.
 """
 
 _ENRICH_PROMPT = """\
-We are a gypsy jazz (jazz manouche) quartet preparing to pitch the venue
-below for our 2027 season. Research it with web search and fill in our
-booking card.
+About us, in our own words:
+<about>
+{about}
+</about>
+
+We are preparing to pitch the venue below for our 2027 season. Research it
+with web search and fill in our booking card.
 
 Venue: {name}{place_clause}{website_clause}
 
@@ -104,8 +117,15 @@ Find these fields:
 - "application_url": the URL of the application or contact page, if any
 - "application_deadline": the application deadline as YYYY-MM-DD, if one exists
 - "event_dates": when the festival or season takes place, as free text
-- "research_notes": 2-3 sentences on their programme and how well a gypsy
-  jazz quartet fits
+- "research_notes": 2-3 sentences on what they programme and whether we would
+  fit, naming real acts they have booked when you can
+
+Write "research_notes" the way a bandmate would jot them down for the others:
+plain, short and factual. Follow the writing style in these instructions (the
+parts about what to mention in an email do not apply here):
+<instructions>
+{tone}
+</instructions>
 
 End your reply with ONLY a JSON object inside a ```json code fence. Map
 each key above to null, or to {{"value": ..., "confidence": "high" |
@@ -224,12 +244,15 @@ def run_discovery(
     artist_names: list[str],
     progress: Progress | None = None,
     api_key: str | None = None,
+    voice: Voice = DEFAULT_VOICE,
 ) -> list[dict]:
     if len(artist_names) > 1:
         joined = ", ".join(artist_names[:-1]) + " and " + artist_names[-1]
     else:
         joined = artist_names[0]
-    return _run_prompt(_PROMPT.format(artists=joined), progress, api_key)
+    return _run_prompt(
+        _PROMPT.format(about=voice.about, artists=joined), progress, api_key
+    )
 
 
 def run_general_discovery(
@@ -238,11 +261,14 @@ def run_general_discovery(
     period: str | None,
     progress: Progress | None = None,
     api_key: str | None = None,
+    voice: Voice = DEFAULT_VOICE,
 ) -> list[dict]:
     what = _TYPE_PHRASES.get(event_type, "festivals, jazz clubs, and concert venues")
     period_clause = f" during {period}" if period else ""
     return _run_prompt(
-        _GENERAL_PROMPT.format(what=what, region=region, period_clause=period_clause),
+        _GENERAL_PROMPT.format(
+            about=voice.about, what=what, region=region, period_clause=period_clause
+        ),
         progress,
         api_key,
     )
@@ -316,10 +342,13 @@ def run_enrichment(
     website: str | None = None,
     progress: Progress | None = None,
     api_key: str | None = None,
+    voice: Voice = DEFAULT_VOICE,
 ) -> dict[str, tuple]:
     """Research one venue and return {field: (value, confidence, source)}."""
     place = ", ".join(part for part in (city, country) if part)
     prompt = _ENRICH_PROMPT.format(
+        about=voice.about,
+        tone=voice.tone,
         name=name,
         place_clause=f" in {place}" if place else "",
         website_clause=f" — website: {website}" if website else "",

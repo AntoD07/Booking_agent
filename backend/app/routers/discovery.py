@@ -25,6 +25,7 @@ from app.schemas import (
     VenueOut,
 )
 from app.security import current_band, current_editor
+from app.voice import DEFAULT_VOICE, Voice, load_voice
 
 logger = logging.getLogger(__name__)
 
@@ -168,17 +169,22 @@ def _run_scan_job(
 def discover(
     payload: DiscoveryRequest,
     background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
     band: Band = Depends(current_band),
 ) -> ScanStarted:
     """Start a scan of 1-5 reference artists' circuits for venues."""
     _require_api_key(band)
     api_key = _api_key_for(band)
+    voice = load_voice(db, band.id)
     job_id = _create_job()
     background_tasks.add_task(
         _run_scan_job,
         job_id,
         lambda: discovery.run_discovery(
-            payload.artists, progress=_job_note(job_id), api_key=api_key
+            payload.artists,
+            progress=_job_note(job_id),
+            api_key=api_key,
+            voice=voice,
         ),
         band.id,
         payload.artists,
@@ -190,11 +196,13 @@ def discover(
 def general_scan(
     payload: GeneralScanRequest,
     background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
     band: Band = Depends(current_band),
 ) -> ScanStarted:
     """Start a scan of a region for festivals/venues of a type over a period."""
     _require_api_key(band)
     api_key = _api_key_for(band)
+    voice = load_voice(db, band.id)
     job_id = _create_job()
     background_tasks.add_task(
         _run_scan_job,
@@ -205,6 +213,7 @@ def general_scan(
             payload.period,
             progress=_job_note(job_id),
             api_key=api_key,
+            voice=voice,
         ),
         band.id,
     )
@@ -241,7 +250,9 @@ def scan_job(job_id: str, band: Band = Depends(current_band)) -> ScanJobOut:
     )
 
 
-def _run_enrichment_job(venue_id: int, api_key: str | None) -> None:
+def _run_enrichment_job(
+    venue_id: int, api_key: str | None, voice: Voice = DEFAULT_VOICE
+) -> None:
     """Research an accepted venue and fill its still-empty card fields.
 
     Runs in the background after accept. Human edits win: only fields
@@ -256,7 +267,12 @@ def _run_enrichment_job(venue_id: int, api_key: str | None) -> None:
         logger.info("enrichment: researching venue %s (%s)", venue_id, venue.name)
         try:
             found = discovery.run_enrichment(
-                venue.name, venue.city, venue.country, venue.website, api_key=api_key
+                venue.name,
+                venue.city,
+                venue.country,
+                venue.website,
+                api_key=api_key,
+                voice=voice,
             )
         except Exception:  # noqa: BLE001 — enrichment must never break accept
             logger.exception("enrichment for venue %s failed", venue_id)
@@ -361,5 +377,7 @@ def accept_suggestion(
     db.refresh(venue)
     api_key = _api_key_for(band)
     if api_key:
-        background_tasks.add_task(_run_enrichment_job, venue.id, api_key)
+        background_tasks.add_task(
+            _run_enrichment_job, venue.id, api_key, load_voice(db, band.id)
+        )
     return venue

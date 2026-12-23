@@ -209,12 +209,43 @@ def test_another_band_never_gets_our_story():
 
 @pytest.mark.parametrize(
     ("dates", "year"),
-    [("12-14 July 2026", 2027), ("mars 2027", 2028), ("Juni", 2028), ("août", 2027)],
+    [
+        ("12-14 July 2026", 2027),
+        ("mars 2027", 2028),
+        ("Juni", 2028),
+        ("août", 2027),
+        ("mardi 6 juillet 2027", 2027),
+        ("Marché couvert, 3 au 18 juillet", 2027),
+        # Today is 24 December: six months away is 24 June.
+        ("23-28 June 2027", 2028),
+        ("du 24 au 28 juin 2027", 2027),
+        ("June 25 to 28", 2027),
+        ("1er juin", 2028),
+    ],
 )
 def test_festival_leaves_six_months_notice(dates, year):
     body = _pitch(type=VenueType.festival, event_dates=dates)[1]
     assert f"votre édition {year} ?" in body
     assert "cachet" not in body
+
+
+@pytest.mark.parametrize(
+    ("dates", "deadline", "year"),
+    [
+        ("10 juin", date(2027, 1, 1), 2027),  # still open, under six months
+        ("10 juin", date(2026, 12, 1), 2027),  # open until the month ends
+        ("10 juin", date(2026, 11, 1), 2028),  # closed for 2027
+        ("10 juillet", date(2026, 11, 1), 2028),  # closed, though far enough
+        ("10 juillet", date(2026, 3, 1), 2027),  # that was for 2026
+        ("10 juin", date(2026, 3, 1), 2028),  # same, but 2027 is too close
+        ("10 juin", date(2027, 11, 1), 2028),
+    ],
+)
+def test_festival_edition_follows_the_deadline(dates, deadline, year):
+    body = _pitch(
+        type=VenueType.festival, event_dates=dates, application_deadline=deadline
+    )[1]
+    assert f"votre édition {year} ?" in body
 
 
 def test_festival_with_unknown_month_asks_to_complete_the_year():

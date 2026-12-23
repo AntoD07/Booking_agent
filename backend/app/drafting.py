@@ -19,7 +19,8 @@ from app.voice import is_gipsy_tonic
 
 # The first season we are booking; no earlier edition is ever asked for.
 TARGET_SEASON_YEAR = 2027
-# Festivals starting sooner than this have closed their programme.
+# Without a known deadline, assume a festival starting sooner than this has
+# closed its programme.
 FESTIVAL_NOTICE_MONTHS = 6
 DEFAULT_PITCH_MODEL = "claude-opus-5-6"
 
@@ -115,22 +116,35 @@ _WORDS = {
 }
 _DAY_KEYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
-# Month names as they appear in our event dates (French, English, German,
-# Spanish, Italian), by their first letters.
-_MONTH_STEMS = [
-    ("jan", "ene", "gen"),
-    ("feb", "fév", "fev"),
-    ("mar", "mär"),
-    ("apr", "avr", "abr"),
-    ("may", "mai", "mag"),
-    ("june", "juin", "jun", "giu"),
-    ("july", "juil", "jul", "lug"),
-    ("aug", "aoû", "aou", "ago"),
-    ("sep", "set"),
-    ("oct", "okt", "ott"),
-    ("nov",),
-    ("dec", "déc", "dez", "dic"),
+# Month names as written in our event dates (French, English, German, Spanish,
+# Italian). Whole words only: "mardi" is not "mars".
+_MONTH_NAMES = [
+    "jan janv janvier january januar enero gennaio",
+    "feb fev fév fevr févr fevrier février february februar febrero febbraio",
+    "mar mars march mär märz marz marzo",
+    "apr avr avril april abr abril aprile",
+    "may mai mayo maggio",
+    "jun juin june juni junio giugno",
+    "jul juil juillet july juli julio luglio",
+    "aug août aout august ago agosto",
+    "sep sept septembre september septiembre settembre",
+    "oct okt octobre october oktober octubre ottobre",
+    "nov novembre november noviembre",
+    "dec déc dez dic decembre décembre december dezember diciembre dicembre",
 ]
+_MONTHS = {
+    name: number
+    for number, names in enumerate(_MONTH_NAMES, start=1)
+    for name in names.split()
+}
+# The first day of "25-28 June", "3 au 18 juillet" or "1er juin", right before
+# the month.
+_DAY_BEFORE = re.compile(
+    r"\b(\d{1,2})(?:er|st|nd|rd|th|\.)?"
+    r"(?:\s*(?:-|–|—|/|au|et|to|and|bis|und|al|y|e)\s*\d{1,2}(?:er|st|nd|rd|th|\.)?)?"
+    r"\s*(?:de\s+|of\s+)?$"
+)
+_DAY_AFTER = re.compile(r"^\.?\s*(\d{1,2})(?:st|nd|rd|th)?\b")
 
 
 def draft_language(country: str | None) -> str:
@@ -176,21 +190,45 @@ def presentation(profile: BandProfile, modern: bool, language: str) -> str:
     return own or default_presentations(profile.band_name)[key]
 
 
-def _festival_month(venue: Venue, brief: dict) -> int | None:
-    """When the festival starts: from the card first, else from the research."""
-    for word in re.findall(r"[^\W\d_]{3,}", (venue.event_dates or "").lower()):
-        for number, stems in enumerate(_MONTH_STEMS, start=1):
-            if word.startswith(stems):
-                return number
-    return brief.get("event_month")
+def _festival_start(venue: Venue, brief: dict) -> tuple[int, int] | None:
+    """The month and day the festival usually starts: from the card first,
+    else the month found by the research. Mid-month when no day is given."""
+    text = (venue.event_dates or "").lower()
+    for word in re.finditer(r"[^\W\d_]+", text):
+        month = _MONTHS.get(word.group())
+        if month is None:
+            continue
+        found = _DAY_BEFORE.search(text[: word.start()]) or _DAY_AFTER.search(
+            text[word.end() :]
+        )
+        day = int(found.group(1)) if found else 15
+        return month, day if 1 <= day <= 31 else 15
+    month = brief.get("event_month")
+    return (month, 15) if month else None
 
 
-def edition_year(month: int, today: date) -> int:
-    """The first edition we can still ask for, leaving programmers time."""
+def edition_year(start: tuple[int, int], deadline: date | None, today: date) -> int:
+    """The first edition we can still ask for.
+
+    While the application deadline is open, that is the edition it leads to,
+    however close. Once it has passed, that edition is gone. Without one, we
+    leave programmers FESTIVAL_NOTICE_MONTHS.
+    """
+    month, day = start
     year = max(today.year, TARGET_SEASON_YEAR)
-    while (year - today.year) * 12 + month - today.month <= FESTIVAL_NOTICE_MONTHS:
+
+    def months_away(candidate: int) -> int:
+        return (candidate - today.year) * 12 + month - today.month
+
+    while (months_away(year), day) < (FESTIVAL_NOTICE_MONTHS, today.day):
         year += 1
-    return year
+    if deadline is None:
+        return year
+    # Deadlines are kept by month, so one is open until its month ends.
+    leads_to = deadline.year + (month <= deadline.month)
+    if (deadline.year, deadline.month) >= (today.year, today.month):
+        return max(leads_to, TARGET_SEASON_YEAR)
+    return max(year, leads_to + 1)
 
 
 def _offer(venue: Venue, profile: BandProfile, brief: dict, today: date) -> Offer:
@@ -206,9 +244,9 @@ def _question(
 ) -> str:
     french = language == "fr"
     if venue.type == VenueType.festival:
-        month = _festival_month(venue, brief)
-        if month is not None:
-            year = str(edition_year(month, today))
+        start = _festival_start(venue, brief)
+        if start is not None:
+            year = str(edition_year(start, venue.application_deadline, today))
         elif french:
             year = "[CHAMP À COMPLÉTER : année]"
         else:

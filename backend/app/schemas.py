@@ -1,8 +1,10 @@
 from datetime import date, datetime
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.countries import normalize_country
+from app.links import clean_url
 from app.models import DraftStatus, VenueStatus, VenueType
 
 
@@ -16,6 +18,42 @@ def _canonical_country(value: str | None) -> str | None:
     """Every write path stores one spelling per country ("Suisse" →
     "Switzerland"), so the board's country filter never shows twins."""
     return normalize_country(value)
+
+
+class Offer(BaseModel):
+    """Period and indicative fee proposed to a venue that books all year.
+    Without a fee, the email does not mention one."""
+
+    period_start: str | None = Field(default=None, pattern=r"^20\d\d-(0[1-9]|1[0-2])$")
+    period_end: str | None = Field(default=None, pattern=r"^20\d\d-(0[1-9]|1[0-2])$")
+    fee_min: int | None = Field(default=None, gt=0, le=1_000_000)
+    fee_max: int | None = Field(default=None, gt=0, le=1_000_000)
+    currency: Literal["EUR", "CHF", "GBP"] = "EUR"
+
+    @model_validator(mode="after")
+    def _in_order(self) -> "Offer":
+        if self.period_start and self.period_end and self.period_start > self.period_end:
+            self.period_start, self.period_end = self.period_end, self.period_start
+        if self.fee_min and self.fee_max and self.fee_min > self.fee_max:
+            self.fee_min, self.fee_max = self.fee_max, self.fee_min
+        return self
+
+
+class DraftRequest(BaseModel):
+    """What to propose in this draft; also remembered on the venue."""
+
+    offer: Offer | None = None
+    # Draft despite a "does not suit us" warning, reusing that research.
+    force: bool = False
+
+
+class DraftCheck(BaseModel):
+    """One control on a draft. A failed blocking one forbids sending."""
+
+    code: str
+    ok: bool
+    blocking: bool
+    detail: str | None = None
 
 
 class VenueBase(BaseModel):
@@ -101,6 +139,7 @@ class VenueOut(VenueBase):
     id: int
     last_modified_by: str | None = None
     last_modified_at: datetime | None = None
+    offer: Offer | None = None
     artists: list[VenueArtistOut] = []
 
 
@@ -157,8 +196,19 @@ class EmailDraftOut(BaseModel):
     subject: str
     body: str
     source: str | None
+    brief: dict | None = None
+    checks: list[DraftCheck] = []
     status: DraftStatus
     created_at: datetime
+
+
+class DraftJobOut(BaseModel):
+    job_id: str
+    status: Literal["running", "done", "warned", "failed"]
+    note: str | None = None
+    # Why it failed, or why this venue may not suit us ("warned").
+    message: str | None = None
+    draft: EmailDraftOut | None = None
 
 
 class EmailDraftUpdate(BaseModel):
@@ -176,6 +226,12 @@ class EmailDraftUpdate(BaseModel):
         return value
 
 
+PresentationKey = Literal["modern_fr", "manouche_fr", "modern_en", "manouche_en"]
+# Every model offered must accept the request built in discovery._create_message
+# (adaptive thinking, effort, web search and fetch).
+PitchModel = Literal["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"]
+
+
 class BandProfileOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -188,12 +244,14 @@ class BandProfileOut(BaseModel):
     video1_url: str | None
     video2_url: str | None
     epk_url: str | None
-    # The band's own template, or null when it still tracks the default.
-    template_fr: str | None
-    template_en: str | None
-    # The current defaults, so the panel can pre-fill and offer "reset".
-    default_template_fr: str
-    default_template_en: str
+    video1_title: str | None
+    video2_title: str | None
+    # The band's introductions: own ones (only what was changed) and defaults.
+    presentations: dict[str, str]
+    default_presentations: dict[str, str]
+    offer: Offer
+    pitch_model: str
+    pitch_models: list[str]
     # What Claude is told about the band and how to write; same null rule.
     about: str | None
     tone: str | None
@@ -217,15 +275,29 @@ class BandProfileUpdate(BaseModel):
     video1_url: str | None = None
     video2_url: str | None = None
     epk_url: str | None = None
+    video1_title: str | None = Field(default=None, max_length=200)
+    video2_title: str | None = Field(default=None, max_length=200)
+    presentations: dict[PresentationKey, str] | None = None
+    offer: Offer | None = None
+    pitch_model: PitchModel | None = None
     # A blank/whitespace text is stored as NULL, i.e. back to the default.
-    template_fr: str | None = None
-    template_en: str | None = None
     # Capped because both are sent with every Claude call.
     about: str | None = Field(default=None, max_length=5000)
-    tone: str | None = Field(default=None, max_length=5000)
+    tone: str | None = Field(default=None, max_length=10000)
     members: list[str] | None = None
 
-    @field_validator("template_fr", "template_en", "about", "tone")
+    @field_validator("video1_url", "video2_url")
+    @classmethod
+    def _without_tracking(cls, value: str | None) -> str | None:
+        return clean_url(value) if value else value
+
+    @field_validator("presentations")
+    @classmethod
+    def _only_own_presentations(cls, value: dict | None) -> dict | None:
+        kept = {k: v.strip()[:2000] for k, v in (value or {}).items() if v.strip()}
+        return kept or None
+
+    @field_validator("about", "tone")
     @classmethod
     def _blank_text_is_default(cls, value: str | None) -> str | None:
         if value is not None and not value.strip():

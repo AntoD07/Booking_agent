@@ -1,6 +1,8 @@
 import { FormEvent, useEffect, useState } from "react";
 import { UnauthorizedError, fetchBandProfile, updateBandProfile } from "./api";
 import { useT } from "./i18n";
+import OfferFields, { EMPTY_OFFER } from "./OfferFields";
+import type { Offer, PresentationKey } from "./types";
 import "./VenueSheet.css";
 import "./DraftPanel.css";
 
@@ -17,7 +19,9 @@ interface FormState {
   website: string;
   instagram: string;
   video1_url: string;
+  video1_title: string;
   video2_url: string;
+  video2_title: string;
   epk_url: string;
 }
 
@@ -29,16 +33,30 @@ const EMPTY_FORM: FormState = {
   website: "",
   instagram: "",
   video1_url: "",
+  video1_title: "",
   video2_url: "",
+  video2_title: "",
   epk_url: "",
 };
 
 /** Texts that follow a server-side default until the band changes them. */
-const TEXT_KEYS = ["about", "tone", "template_fr", "template_en"] as const;
-type TextKey = (typeof TEXT_KEYS)[number];
+const PRESENTATION_KEYS: PresentationKey[] = [
+  "modern_fr",
+  "manouche_fr",
+  "modern_en",
+  "manouche_en",
+];
+type TextKey = "about" | "tone" | PresentationKey;
 type Texts = Record<TextKey, string>;
 
-const EMPTY_TEXTS: Texts = { about: "", tone: "", template_fr: "", template_en: "" };
+const EMPTY_TEXTS: Texts = {
+  about: "",
+  tone: "",
+  modern_fr: "",
+  manouche_fr: "",
+  modern_en: "",
+  manouche_en: "",
+};
 
 interface DefaultedTextProps {
   id: string;
@@ -111,6 +129,9 @@ export default function BandProfileSheet({
   // The editable long texts, and their current defaults for "reset".
   const [texts, setTexts] = useState<Texts>(EMPTY_TEXTS);
   const [defaults, setDefaults] = useState<Texts>(EMPTY_TEXTS);
+  const [offer, setOffer] = useState<Offer>(EMPTY_OFFER);
+  const [model, setModel] = useState("");
+  const [models, setModels] = useState<string[]>([]);
   // Members edited as a comma-separated line; parsed to a list on save.
   const [membersText, setMembersText] = useState("");
   const [loading, setLoading] = useState(true);
@@ -137,23 +158,27 @@ export default function BandProfileSheet({
           website: profile.website ?? "",
           instagram: profile.instagram ?? "",
           video1_url: profile.video1_url ?? "",
+          video1_title: profile.video1_title ?? "",
           video2_url: profile.video2_url ?? "",
+          video2_title: profile.video2_title ?? "",
           epk_url: profile.epk_url ?? "",
         });
         const base: Texts = {
           about: profile.default_about,
           tone: profile.default_tone,
-          template_fr: profile.default_template_fr,
-          template_en: profile.default_template_en,
+          ...profile.default_presentations,
         };
         setDefaults(base);
         // Show the band's own text, or the default when it still tracks it.
         setTexts({
+          ...base,
+          ...profile.presentations,
           about: profile.about ?? base.about,
           tone: profile.tone ?? base.tone,
-          template_fr: profile.template_fr ?? base.template_fr,
-          template_en: profile.template_en ?? base.template_en,
         });
+        setOffer(profile.offer);
+        setModel(profile.pitch_model);
+        setModels(profile.pitch_models);
         setMembersText((profile.members ?? []).join(", "));
         setLoading(false);
       })
@@ -209,8 +234,13 @@ export default function BandProfileSheet({
         epk_url: text(form.epk_url),
         about: ownText("about"),
         tone: ownText("tone"),
-        template_fr: ownText("template_fr"),
-        template_en: ownText("template_en"),
+        presentations: Object.fromEntries(
+          PRESENTATION_KEYS.map((key) => [key, ownText(key) ?? ""]),
+        ),
+        video1_title: text(form.video1_title),
+        video2_title: text(form.video2_title),
+        offer,
+        pitch_model: model,
         members: parseMembers(membersText),
       });
       setBusy(false);
@@ -325,12 +355,28 @@ export default function BandProfileSheet({
               <legend className="sheet-legend">{t("bandProfile.linksLegend")}</legend>
               <div className="sheet-grid">
                 <label className="field field-wide">
+                  <span>{t("bandProfile.video1Title")}</span>
+                  <input
+                    value={form.video1_title}
+                    maxLength={200}
+                    onChange={(e) => set("video1_title", e.target.value)}
+                  />
+                </label>
+                <label className="field field-wide">
                   <span>{t("bandProfile.video1")}</span>
                   <input
                     value={form.video1_url}
                     onChange={(e) => set("video1_url", e.target.value)}
                     inputMode="url"
                     placeholder="https://…"
+                  />
+                </label>
+                <label className="field field-wide">
+                  <span>{t("bandProfile.video2Title")}</span>
+                  <input
+                    value={form.video2_title}
+                    maxLength={200}
+                    onChange={(e) => set("video2_title", e.target.value)}
                   />
                 </label>
                 <label className="field field-wide">
@@ -367,9 +413,38 @@ export default function BandProfileSheet({
                 {...textProps("tone")}
                 label={t("bandProfile.tone")}
                 hint={t("bandProfile.toneHint")}
-                rows={14}
-                maxLength={5000}
+                rows={18}
+                maxLength={10000}
               />
+              <label className="field band-text">
+                <span>{t("bandProfile.model")}</span>
+                <select
+                  value={model}
+                  onChange={(e) => {
+                    setModel(e.target.value);
+                    setSaved(false);
+                  }}
+                >
+                  {models.map((id) => (
+                    <option key={id} value={id}>
+                      {t(`model.${id}`)}
+                    </option>
+                  ))}
+                </select>
+                <small className="field-hint">{t("bandProfile.modelHint")}</small>
+              </label>
+            </fieldset>
+
+            <fieldset className="sheet-section">
+              <legend className="sheet-legend">{t("offer.title")}</legend>
+              <OfferFields
+                value={offer}
+                onChange={(next) => {
+                  setOffer(next);
+                  setSaved(false);
+                }}
+              />
+              <small className="field-hint">{t("offer.profileHint")}</small>
             </fieldset>
 
             <fieldset className="sheet-section">
@@ -379,16 +454,15 @@ export default function BandProfileSheet({
               <p className="draft-source" style={{ margin: "0 0 0.6rem" }}>
                 {t("bandProfile.templateHint")}
               </p>
-              <DefaultedText
-                {...textProps("template_fr")}
-                label={t("bandProfile.templateFr")}
-                rows={16}
-              />
-              <DefaultedText
-                {...textProps("template_en")}
-                label={t("bandProfile.templateEn")}
-                rows={16}
-              />
+              {PRESENTATION_KEYS.map((key) => (
+                <DefaultedText
+                  key={key}
+                  {...textProps(key)}
+                  label={t(`bandProfile.${key}`)}
+                  rows={8}
+                  maxLength={2000}
+                />
+              ))}
             </fieldset>
 
             {error && <p className="sheet-error">{error}</p>}

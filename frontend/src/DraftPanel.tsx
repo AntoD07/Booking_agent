@@ -1,23 +1,34 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   UnauthorizedError,
   deleteDraft,
+  fetchBandProfile,
+  fetchDraftJob,
   fetchDrafts,
-  generateDraft,
+  startDraft,
   updateDraft,
 } from "./api";
-import { type DraftStatus, type EmailDraft } from "./types";
-import { useT } from "./i18n";
+import OfferFields from "./OfferFields";
+import type { DraftJob, DraftStatus, EmailDraft, Offer } from "./types";
+import { useI18n } from "./i18n";
 import "./DraftPanel.css";
 
 interface DraftPanelProps {
   venueId: number;
   /** Prefilled as the recipient of the "Open in email" link, if known. */
   contactEmail: string | null;
+  /** Whether we propose a period and a fee here (not to festivals). */
+  hasOffer: boolean;
+  /** This venue's own terms; null follows the band profile. */
+  savedOffer: Offer | null;
   /** Validating or sending moves the card; let the board reload. */
   onVenueChanged: () => void;
   onUnauthorized: () => void;
 }
+
+const POLL_MS = 3000;
+// The server stops the research after five minutes (twice, if it retries).
+const MAX_WAIT_MS = 11 * 60 * 1000;
 
 function formatCreated(iso: string): string {
   return new Date(iso).toLocaleString(undefined, {
@@ -28,13 +39,86 @@ function formatCreated(iso: string): string {
   });
 }
 
+interface DraftReviewProps {
+  draft: EmailDraft;
+  lang: string;
+  t: (key: string, vars?: Record<string, string | number>) => string;
+}
+
+/** The controls on a draft and what the research found, for the reviewer. */
+function DraftReview({ draft, lang, t }: DraftReviewProps) {
+  const brief = draft.brief;
+  // 1 January 2024 was a Monday: a base to name months and weekdays from.
+  const month = (n: number) =>
+    new Date(2024, n - 1, 1).toLocaleDateString(lang, { month: "long" });
+  const day = (code: string) =>
+    new Date(
+      2024,
+      0,
+      1 + ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].indexOf(code),
+    ).toLocaleDateString(lang, { weekday: "long" });
+  const facts: [string, string | null | undefined][] = brief
+    ? [
+        ["fit", brief.fit === "good" ? null : brief.fit_reason],
+        [
+          "contact",
+          [brief.contact_name, brief.contact_email].filter(Boolean).join(", "),
+        ],
+        ["styles", brief.accepted_styles],
+        ["season", brief.season_months?.map(month).join(" → ")],
+        ["days", brief.concert_days.map(day).join(", ")],
+        ["requested", brief.requested.map((r) => r.item).join(", ")],
+        ["hookFact", brief.hook_fact],
+      ]
+    : [];
+  const known = facts.filter(([, value]) => value);
+  return (
+    <>
+      <ul className="draft-checks" aria-label={t("draftCheck.title")}>
+        {draft.checks.map((check) => (
+          <li
+            key={check.code}
+            className={
+              check.ok ? "is-ok" : check.blocking ? "is-blocking" : "is-notice"
+            }
+          >
+            {t(`draftCheck.${check.code}.${check.ok ? "ok" : "ko"}`, {
+              detail: check.code === "source" ? "" : (check.detail ?? ""),
+            })}
+          </li>
+        ))}
+      </ul>
+      {brief && known.length > 0 && (
+        <details className="draft-brief" open>
+          <summary>{t("brief.title")}</summary>
+          <dl>
+            {known.map(([key, value]) => (
+              <div key={key}>
+                <dt>{t(`brief.${key}`)}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
+          {brief.booking_url && (
+            <a href={brief.booking_url} target="_blank" rel="noreferrer">
+              {t("brief.bookingPage")}
+            </a>
+          )}
+        </details>
+      )}
+    </>
+  );
+}
+
 export default function DraftPanel({
   venueId,
   contactEmail,
+  hasOffer,
+  savedOffer,
   onVenueChanged,
   onUnauthorized,
 }: DraftPanelProps) {
-  const t = useT();
+  const { t, lang } = useI18n();
   const [drafts, setDrafts] = useState<EmailDraft[]>([]);
   const [activeId, setActiveId] = useState<number | null>(null);
   const [subject, setSubject] = useState("");
@@ -44,6 +128,11 @@ export default function DraftPanel({
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [offer, setOffer] = useState<Offer | null>(savedOffer);
+  // Why this venue may not suit us; the user decides whether to go on.
+  const [warning, setWarning] = useState<string | null>(null);
+  const [progress, setProgress] = useState<string | null>(null);
+  const mounted = useRef(true);
 
   const active = useMemo(
     () => drafts.find((d) => d.id === activeId) ?? null,
@@ -51,6 +140,15 @@ export default function DraftPanel({
   );
   const dirty =
     active !== null && (subject !== active.subject || body !== active.body);
+  const incomplete =
+    active !== null && active.checks.some((c) => c.blocking && !c.ok);
+  // The controls ran on the saved text, so only that text may leave.
+  const locked = dirty || incomplete;
+  const lockedReason = dirty
+    ? t("draftPanel.saveFirst")
+    : incomplete
+      ? t("draftPanel.fixFirst")
+      : undefined;
 
   function fail(err: unknown) {
     if (err instanceof UnauthorizedError) {
@@ -89,20 +187,75 @@ export default function DraftPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [venueId]);
 
-  async function generate() {
+  // The band's usual terms, for a venue that has none of its own.
+  useEffect(() => {
+    if (!hasOffer || savedOffer) return;
+    let cancelled = false;
+    fetchBandProfile()
+      .then((profile) => {
+        if (!cancelled) setOffer((current) => current ?? profile.offer);
+      })
+      .catch(() => {
+        // Drafting still works: the server falls back on the same terms.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasOffer, savedOffer]);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  /** Poll until the job settles; null when the sheet was closed meanwhile. */
+  async function waitForDraft(started: DraftJob): Promise<DraftJob | null> {
+    const giveUpAt = Date.now() + MAX_WAIT_MS;
+    let failures = 0;
+    for (;;) {
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+      if (!mounted.current) return null;
+      try {
+        const job = await fetchDraftJob(started.job_id);
+        if (!mounted.current) return null;
+        failures = 0;
+        if (job.status !== "running") return job;
+        setProgress(job.note);
+      } catch (err) {
+        if (err instanceof UnauthorizedError || (failures += 1) >= 3) throw err;
+      }
+      if (Date.now() > giveUpAt) throw new Error(t("draftPanel.tooLong"));
+    }
+  }
+
+  async function generate(force = false) {
     setBusy(true);
     setGenerating(true);
     setError(null);
+    setWarning(null);
+    setProgress(null);
     try {
-      const draft = await generateDraft(venueId);
-      setDrafts((current) => [draft, ...current]);
-      select(draft);
+      const terms = hasOffer ? offer : null;
+      const job = await waitForDraft(await startDraft(venueId, terms, force));
+      if (!job) return;
+      if (job.status === "failed") {
+        throw new Error(job.message ?? t("draftPanel.errorGeneric"));
+      }
+      if (job.status === "warned") {
+        setWarning(job.message ?? "");
+      } else if (job.draft) {
+        const draft = job.draft;
+        setDrafts((current) => [draft, ...current]);
+        select(draft);
+      }
       setBusy(false);
-      setGenerating(false);
       onVenueChanged();
     } catch (err) {
-      setGenerating(false);
-      fail(err);
+      if (mounted.current) fail(err);
+    } finally {
+      if (mounted.current) setGenerating(false);
     }
   }
 
@@ -218,6 +371,7 @@ export default function DraftPanel({
           {active && (
             <div className="draft-editor">
               <p className="draft-verify">{t("draftPanel.verifyNotice")}</p>
+              <DraftReview draft={active} lang={lang} t={t} />
               {active.source && (
                 <p className="draft-source">
                   {t("draftPanel.sourcePrefix")}{" "}
@@ -252,7 +406,8 @@ export default function DraftPanel({
                   <button
                     type="button"
                     className="draft-approve"
-                    disabled={busy}
+                    disabled={busy || locked}
+                    title={lockedReason}
                     onClick={() => setStatus("approved")}
                   >
                     {t("draftPanel.markApproved")}
@@ -262,15 +417,47 @@ export default function DraftPanel({
                   <button
                     type="button"
                     className="draft-btn"
-                    disabled={busy}
+                    disabled={busy || locked}
                     onClick={() => setStatus("sent")}
-                    title={t("draftPanel.markSentTitle")}
+                    title={lockedReason ?? t("draftPanel.markSentTitle")}
                   >
                     {t("draftPanel.markSent")}
                   </button>
                 )}
               </div>
+              {lockedReason && <p className="draft-locked">{lockedReason}</p>}
             </div>
+          )}
+
+          {hasOffer && offer && (
+            <div className="draft-offer">
+              <h4 className="draft-offer-title">{t("offer.title")}</h4>
+              <OfferFields value={offer} disabled={busy} onChange={setOffer} />
+              <small className="field-hint">{t("offer.venueHint")}</small>
+            </div>
+          )}
+
+          {warning !== null && (
+            <div className="draft-warning" role="alert">
+              <p>
+                {t("draftPanel.poorFit")} {warning}
+              </p>
+              <button
+                type="button"
+                className="draft-btn"
+                disabled={busy}
+                onClick={() => generate(true)}
+              >
+                {t("draftPanel.draftAnyway")}
+              </button>
+            </div>
+          )}
+
+          {generating && (
+            <p className="draft-source" role="status">
+              {t("draftPanel.researching")}
+              {progress && ` ${progress}`}
+            </p>
           )}
 
           {error && <p className="sheet-error">{error}</p>}
@@ -280,7 +467,7 @@ export default function DraftPanel({
               type="button"
               className="draft-generate"
               disabled={busy}
-              onClick={generate}
+              onClick={() => generate()}
             >
               {generating
                 ? t("draftPanel.generating")
@@ -303,11 +490,13 @@ export default function DraftPanel({
                 <button
                   type="button"
                   className="draft-open-email"
+                  disabled={busy || locked}
                   onClick={openInEmail}
                   title={
-                    contactEmail
+                    lockedReason ??
+                    (contactEmail
                       ? t("draftPanel.openEmailTitleTo", { email: contactEmail })
-                      : t("draftPanel.openEmailTitleNoContact")
+                      : t("draftPanel.openEmailTitleNoContact"))
                   }
                 >
                   {t("draftPanel.openInEmail")}
@@ -315,9 +504,9 @@ export default function DraftPanel({
                 <button
                   type="button"
                   className="draft-btn"
-                  disabled={busy}
+                  disabled={busy || locked}
                   onClick={copy}
-                  title={t("draftPanel.copyTitle")}
+                  title={lockedReason ?? t("draftPanel.copyTitle")}
                 >
                   {copied ? t("draftPanel.copied") : t("draftPanel.copy")}
                 </button>

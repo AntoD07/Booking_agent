@@ -89,6 +89,11 @@ class Venue(Base):
     # field_confidence, e.g. {"contact_email": "https://…"}. Cleared per field
     # when a human edits it; only set when the research reported a source.
     field_sources: Mapped[dict | None] = mapped_column(JSON)
+    # Period and fee proposed to this venue (schemas.Offer). NULL follows the
+    # band profile's. Unused for festivals.
+    offer: Mapped[dict | None] = mapped_column(JSON)
+    # What the last pitch research found here (see app.brief).
+    pitch_brief: Mapped[dict | None] = mapped_column(JSON)
     # When "Search & fill" last researched this venue; recently researched
     # venues are skipped so repeated runs move through the whole pipeline.
     last_researched: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -192,6 +197,8 @@ class EmailDraft(Base):
     body: Mapped[str] = mapped_column(Text)
     # Page Claude used to ground the opening personalisation line, if any.
     source: Mapped[str | None] = mapped_column(String(500))
+    # The research behind this draft (see app.brief), for the reviewer.
+    brief: Mapped[dict | None] = mapped_column(JSON)
     status: Mapped[DraftStatus] = mapped_column(
         Enum(DraftStatus, native_enum=False, length=20), default=DraftStatus.draft
     )
@@ -215,7 +222,7 @@ class BandProfile(Base):
         ForeignKey("bands.id", ondelete="CASCADE"), unique=True, index=True
     )
     band_name: Mapped[str] = mapped_column(String(120), default="Gipsy Tonic")
-    signature_name: Mapped[str] = mapped_column(String(120), default="Antony")
+    signature_name: Mapped[str] = mapped_column(String(120), default="Antony Doukhan")
     phone: Mapped[str | None] = mapped_column(String(60))
     email: Mapped[str | None] = mapped_column(String(200))
     website: Mapped[str | None] = mapped_column(String(200))
@@ -224,12 +231,20 @@ class BandProfile(Base):
     video1_url: Mapped[str | None] = mapped_column(String(500))
     video2_url: Mapped[str | None] = mapped_column(String(500))
     epk_url: Mapped[str | None] = mapped_column(String(500))
-    # Editable pitch body per language, with {tokens}. NULL means "use the
-    # default template from app.drafting", so a band that never touches it
-    # still tracks changes to the default.
+    video1_title: Mapped[str | None] = mapped_column(String(200))
+    video2_title: Mapped[str | None] = mapped_column(String(200))
+    # The band's own introductions, {"modern_fr": "..."}; a missing key means
+    # the default from app.drafting.
+    presentations: Mapped[dict | None] = mapped_column(JSON)
+    # Default period and fee proposed to venues (schemas.Offer).
+    offer: Mapped[dict | None] = mapped_column(JSON)
+    # AI model that prepares pitches; NULL means drafting.DEFAULT_PITCH_MODEL.
+    pitch_model: Mapped[str | None] = mapped_column(String(60))
+    # Full email templates from before pitches were assembled from parts. No
+    # longer used; kept so nobody's old wording is lost.
     template_fr: Mapped[str | None] = mapped_column(Text)
     template_en: Mapped[str | None] = mapped_column(Text)
-    # What Claude is told about the band, and how it should write. NULL means
+    # What Claude is told about the band, and the master prompt for pitches. NULL means
     # "use the default from app.voice".
     about: Mapped[str | None] = mapped_column(Text)
     tone: Mapped[str | None] = mapped_column(Text)

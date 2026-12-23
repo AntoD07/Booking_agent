@@ -144,8 +144,56 @@ export interface EmailDraft {
   body: string;
   /** Page Claude used to ground the opening line, if any. */
   source: string | null;
+  brief: PitchBrief | null;
+  checks: DraftCheck[];
   status: DraftStatus;
   created_at: string;
+}
+
+/** Period ("YYYY-MM") and fee proposed to a venue that books all year. */
+export interface Offer {
+  period_start: string | null;
+  period_end: string | null;
+  fee_min: number | null;
+  fee_max: number | null;
+  currency: "EUR" | "CHF" | "GBP";
+}
+
+export type PresentationKey =
+  | "modern_fr"
+  | "manouche_fr"
+  | "modern_en"
+  | "manouche_en";
+
+/** What the research found about a venue before drafting. */
+export interface PitchBrief {
+  fit: "good" | "doubtful" | "poor";
+  fit_reason: string | null;
+  booking_url: string | null;
+  contact_name: string | null;
+  contact_email: string | null;
+  accepted_styles: string | null;
+  season_months: [number, number] | null;
+  concert_days: string[];
+  requested: { item: string; in_email: boolean }[];
+  hook: string | null;
+  hook_fact: string | null;
+}
+
+/** One control on a draft; a failed blocking one forbids sending. */
+export interface DraftCheck {
+  code: string;
+  ok: boolean;
+  blocking: boolean;
+  detail: string | null;
+}
+
+export interface DraftJob {
+  job_id: string;
+  status: "running" | "done" | "warned" | "failed";
+  note: string | null;
+  message: string | null;
+  draft: EmailDraft | null;
 }
 
 /** The band's own details, reused in every pitch. */
@@ -159,12 +207,16 @@ export interface BandProfile {
   video1_url: string | null;
   video2_url: string | null;
   epk_url: string | null;
-  /** The band's own pitch body per language, or null when tracking the default. */
-  template_fr: string | null;
-  template_en: string | null;
-  /** Current defaults (read-only), for pre-filling the editor and resetting. */
-  default_template_fr: string;
-  default_template_en: string;
+  video1_title: string | null;
+  video2_title: string | null;
+  /** Introductions: only those the band changed, and the defaults. */
+  presentations: Partial<Record<PresentationKey, string>>;
+  default_presentations: Record<PresentationKey, string>;
+  /** Usual period and fee proposed to concert venues. */
+  offer: Offer;
+  /** AI model preparing pitches, among the ones the server accepts. */
+  pitch_model: string;
+  pitch_models: string[];
   /** What Claude is told about the band and how to write; same null rule. */
   about: string | null;
   tone: string | null;
@@ -215,5 +267,7 @@ export interface Venue {
   field_sources: Record<string, string> | null;
   last_modified_by: string | null;
   last_modified_at: string | null;
+  /** Terms proposed here; null follows the band profile. */
+  offer: Offer | null;
   artists: VenueArtistAppearance[];
 }

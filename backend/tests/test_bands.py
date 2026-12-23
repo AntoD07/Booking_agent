@@ -77,7 +77,9 @@ def test_profiles_and_drafts_are_per_band(client, monkeypatch):
 
     # A draft belongs to the band that made it; the other band can't see it.
     venue_a = a.post("/api/venues", json={"name": "A Venue"}).json()
-    draft = a.post(f"/api/venues/{venue_a['id']}/drafts").json()
+    job = a.post(f"/api/venues/{venue_a['id']}/drafts").json()["job_id"]
+    draft = a.get(f"/api/draft-jobs/{job}").json()["draft"]
+    assert b.get(f"/api/draft-jobs/{job}").status_code == 404
     assert b.get(f"/api/venues/{venue_a['id']}/drafts").status_code == 404
     assert b.patch(f"/api/drafts/{draft['id']}", json={"body": "x"}).status_code == 404
     assert b.delete(f"/api/drafts/{draft['id']}").status_code == 404

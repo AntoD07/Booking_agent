@@ -2,7 +2,7 @@
 
 Claude only researches the venue and writes the opening line (see app.brief).
 Everything else is put together here, always in the same order: opening line,
-who we are, up to two videos, press kit, fee (venues only), one question, and
+who we are, two videos at most, press kit, fee (venues only), one question, and
 the signature. Anything missing shows as a [CHAMP À COMPLÉTER], which the
 checks in app.draft_checks refuse to let through. The app never sends email.
 """
@@ -10,6 +10,7 @@ checks in app.draft_checks refuse to let through. The app never sends email.
 import re
 from datetime import date
 
+from app.draft_checks import STUDIO_MENTIONS
 from app.links import clean_url
 from app.models import BandProfile, Venue, VenueType
 from app.offer import fee_text, period_text, realistic_period
@@ -86,8 +87,10 @@ _WORDS = {
     "fr": {
         "gap": "CHAMP À COMPLÉTER : ",
         "hello": "Bonjour",
-        "videos": "Deux extraits :",
-        "video": "Un extrait :",
+        "videos": "Deux vidéos :",
+        "video": "Une vidéo :",
+        "studio": f" ({STUDIO_MENTIONS['fr']})",
+        "teaser": "Teaser de l'album",
         "epk": "Notre dossier de presse : ",
         "fee": "Notre cachet, à titre indicatif : ",
         "bye": "Bien cordialement,",
@@ -98,8 +101,10 @@ _WORDS = {
     "en": {
         "gap": "TO COMPLETE: ",
         "hello": "Hello",
-        "videos": "Two excerpts:",
-        "video": "One excerpt:",
+        "videos": "Two videos:",
+        "video": "One video:",
+        "studio": f" ({STUDIO_MENTIONS['en']})",
+        "teaser": "Album teaser",
         "epk": "Our press kit: ",
         "fee": "Our fee, as a guide: ",
         "bye": "Kind regards,",
@@ -224,20 +229,36 @@ def _question(
     return f"Would you have a date for us {when}?"
 
 
+def studio_videos(profile: BandProfile) -> dict[str, str | None]:
+    """The videos that are not live, as they appear in an email."""
+    return {
+        "studio": clean_url(profile.video1_url or "") or None,
+        "teaser": clean_url(profile.video2_url or "") or None,
+    }
+
+
 def _videos(profile: BandProfile, language: str) -> str:
+    """The live video if there is one, else the studio one; then the teaser."""
     words = _WORDS[language]
     title_gap = "titre de la vidéo" if language == "fr" else "video title"
-    lines = [
-        f"- {(title or '').strip() or '[' + words['gap'] + title_gap + ']'}"
-        f"{words['colon']}{clean_url(url)}"
-        for url, title in (
-            (profile.video1_url, profile.video1_title),
-            (profile.video2_url, profile.video2_title),
+    missing = f"[{words['gap']}{title_gap}]"
+    teaser = words["teaser"]
+    if is_gipsy_tonic(profile.band_name):
+        teaser = (
+            f"{teaser} Mixology" if language == "fr" else "Mixology album teaser"
         )
+    first = (profile.video1_url, profile.video1_title, words["studio"])
+    if (profile.live_video_url or "").strip():
+        first = (profile.live_video_url, profile.live_video_title, "")
+    second = (profile.video2_url, profile.video2_title or teaser, "")
+    lines = [
+        f"- {(title or '').strip() or missing}{mention}"
+        f"{words['colon']}{clean_url(url)}"
+        for url, title, mention in (first, second)
         if url and url.strip()
     ]
     if not lines:
-        return f"[{words['gap']}{'extrait vidéo' if language == 'fr' else 'video'}]"
+        return f"[{words['gap']}{'vidéo' if language == 'fr' else 'video'}]"
     return "\n".join([words["videos" if len(lines) == 2 else "video"], *lines])
 
 

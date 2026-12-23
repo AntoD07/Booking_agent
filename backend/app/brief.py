@@ -41,8 +41,7 @@ About us, in our own words:
 </about>
 
 We are preparing a booking email to this {kind}. The email itself is assembled \
-by our software: opening line, introduction, up to two video links with their \
-titles, press kit link, the period we propose{fee}, and our name, phone and \
+by our software: opening line, introduction, {videos}, press kit link, the period we propose{fee}, and our name, phone and \
 email. You research the place and write ONLY the opening line, in {language}.
 
 Our instructions:
@@ -230,6 +229,7 @@ def research_brief(
     voice: Voice,
     model: str,
     introduction: str,
+    has_live_video: bool = False,
     with_fee: bool = False,
     api_key: str | None = None,
     progress: Callable[[str], None] | None = None,
@@ -244,6 +244,11 @@ def research_brief(
         instructions=voice.tone,
         introduction=introduction,
         kind="festival" if venue.type == VenueType.festival else "concert venue",
+        videos=(
+            "a live video and our album teaser"
+            if has_live_video
+            else "two videos filmed in our studio (no live video)"
+        ),
         fee=" and an indicative fee" if with_fee else "",
         language="French" if language == "fr" else "English",
         name=venue.name,

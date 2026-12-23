@@ -207,6 +207,8 @@ export interface BandProfile {
   video1_url: string | null;
   video2_url: string | null;
   epk_url: string | null;
+  live_video_url: string | null;
+  live_video_title: string | null;
   video1_title: string | null;
   video2_title: string | null;
   /** Introductions: only those the band changed, and the defaults. */

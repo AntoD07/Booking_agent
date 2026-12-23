@@ -42,8 +42,7 @@ PROFILE = {
     "epk_url": "https://www.gipsytonic.com/epk",
     "video1_url": "https://www.youtube.com/watch?v=0Fq7dg52E0w&list=RD0&start_radio=1",
     "video1_title": "Un",
-    "video2_url": "https://youtu.be/_FYqIK4sneQ?si=FLo4X",
-    "video2_title": "Deux",
+    "video2_url": "https://www.youtube.com/watch?v=tdThXfaYVe8&si=FLo4X",
 }
 
 
@@ -131,8 +130,9 @@ def test_email_order_length_links_and_signature():
         "Bonjour Marie,",
         FOUND["hook"],
         "Nous sommes Gipsy Tonic",
-        "- Un : https://www.youtube.com/watch?v=0Fq7dg52E0w\n",
-        "- Deux : https://youtu.be/_FYqIK4sneQ\n",
+        "- Un (filmé dans notre studio) : https://www.youtube.com/watch?v=0Fq7dg52E0w\n",
+        "- Teaser de l'album Mixology : "
+        "https://www.youtube.com/watch?v=tdThXfaYVe8\n",
         "https://www.gipsytonic.com/epk",
         "Auriez-vous une date pour nous entre mars et mai 2027, "
         "un vendredi ou un samedi ?",
@@ -156,6 +156,35 @@ def test_default_texts_follow_the_rules(language, style):
     assert " on " not in low.replace("on a friday", "")
     assert (low.index("django") < low.index("coltrane")) == (style != "modern_jazz")
     assert all(c.ok for c in check_draft(subject, body, PROGRAMME, _brief()))
+
+
+def test_live_video_takes_the_studio_ones_place():
+    live = {
+        "live_video_url": "https://youtu.be/live?si=x",
+        "live_video_title": "Au club",
+    }
+    body = _pitch(profile=live)[1]
+    assert "Deux vidéos :\n- Au club : https://youtu.be/live\n- Teaser" in body
+    assert "0Fq7dg52E0w" not in body
+    english = _pitch(country="Italy")[1]
+    assert "(filmed in our studio): https" in english
+    assert "Mixology album teaser: https" in english
+
+
+def test_studio_video_can_never_pass_for_live():
+    found = {**_brief(), "videos": {"studio": "https://youtu.be/a", "teaser": "https://youtu.be/t"}}
+
+    def ok(line):
+        checks = {c.code: c for c in check_draft("s", line, None, found)}
+        assert checks["studio"].blocking
+        return checks["studio"].ok
+
+    assert ok("- Un (filmé dans notre studio) : https://youtu.be/a")
+    assert not ok("- Un : https://youtu.be/a")
+    assert not ok("- Live (filmé dans notre studio) : https://youtu.be/a")
+    assert ok("- Teaser : https://youtu.be/t")
+    assert not ok("- Teaser live : https://youtu.be/t")
+    assert ok("- Un live : https://youtu.be/b")
 
 
 def test_paintings_only_for_a_visual_arts_venue():

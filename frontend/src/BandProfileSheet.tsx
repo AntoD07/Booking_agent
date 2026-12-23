@@ -18,6 +18,8 @@ interface FormState {
   email: string;
   website: string;
   instagram: string;
+  live_video_url: string;
+  live_video_title: string;
   video1_url: string;
   video1_title: string;
   video2_url: string;
@@ -32,6 +34,8 @@ const EMPTY_FORM: FormState = {
   email: "",
   website: "",
   instagram: "",
+  live_video_url: "",
+  live_video_title: "",
   video1_url: "",
   video1_title: "",
   video2_url: "",
@@ -157,6 +161,8 @@ export default function BandProfileSheet({
           email: profile.email ?? "",
           website: profile.website ?? "",
           instagram: profile.instagram ?? "",
+          live_video_url: profile.live_video_url ?? "",
+          live_video_title: profile.live_video_title ?? "",
           video1_url: profile.video1_url ?? "",
           video1_title: profile.video1_title ?? "",
           video2_url: profile.video2_url ?? "",
@@ -229,6 +235,8 @@ export default function BandProfileSheet({
         email: text(form.email),
         website: text(form.website),
         instagram: text(form.instagram),
+        live_video_url: text(form.live_video_url),
+        live_video_title: text(form.live_video_title),
         video1_url: text(form.video1_url),
         video2_url: text(form.video2_url),
         epk_url: text(form.epk_url),
@@ -387,6 +395,25 @@ export default function BandProfileSheet({
                     inputMode="url"
                     placeholder="https://…"
                   />
+                </label>
+                <label className="field field-wide">
+                  <span>{t("bandProfile.liveTitle")}</span>
+                  <input
+                    value={form.live_video_title}
+                    maxLength={200}
+                    onChange={(e) => set("live_video_title", e.target.value)}
+                  />
+                </label>
+                <label className="field field-wide">
+                  <span>{t("bandProfile.liveVideo")}</span>
+                  <input
+                    value={form.live_video_url}
+                    maxLength={500}
+                    onChange={(e) => set("live_video_url", e.target.value)}
+                    inputMode="url"
+                    placeholder="https://…"
+                  />
+                  <small className="field-hint">{t("bandProfile.liveHint")}</small>
                 </label>
                 <label className="field field-wide">
                   <span>{t("bandProfile.epkLink")}</span>

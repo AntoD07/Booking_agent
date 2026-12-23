@@ -25,6 +25,7 @@ import anthropic
 
 from app.config import anthropic_api_key
 from app.discovery import (
+    DISCOVERY_MODEL,
     MAX_CONTINUATIONS,
     REQUEST_TIMEOUT_SECONDS,
     DiscoveryError,
@@ -32,12 +33,17 @@ from app.discovery import (
     _extract_json_object,
 )
 from app.models import BandProfile, Venue, VenueType
+from app.voice import DEFAULT_VOICE, Voice, voice_of
 
 logger = logging.getLogger(__name__)
 
 # Drafting one hook is a single-venue lookup, so keep the whole web-search
 # turn short — it runs inside the request, not as a background job.
 DRAFT_MAX_SECONDS = 90.0
+
+# The opening line is the one text a programmer reads first, and it costs a
+# single call per draft, so it gets the stronger writer.
+HOOK_MODEL = "claude-opus-5-6"
 
 # The season we are booking; used for the subject and the default date line
 # when the venue carries no more specific year. Bump when the season rolls over.
@@ -197,25 +203,25 @@ _PLACEHOLDERS = {
 }
 
 _HOOK_PROMPT = """\
-We are the gypsy jazz quartet Gipsy Tonic. We blend jazz manouche with \
-acoustic hard bop, reworking jazz standards (Miles Davis, John Coltrane, Lee \
-Morgan, Wayne Shorter, Joe Henderson) alongside Django's own writing, with an \
-unusual lineup: two manouche guitars, clarinet and electric bass.
+About us, in our own words:
+<about>
+{about}
+</about>
 
-Write ONLY the opening line of a booking email to the venue below, in \
-{language_name}: one or two sentences showing we actually know their programme \
-and that something in it connects with what we do. Do not force a comparison \
-to us and do not flatter; point to something real in their programming and let \
-it speak for itself.
+We are writing a booking email to the venue below for our {season} season. \
+Write ONLY its opening line, in {language_name}: one or two sentences that show \
+we know what they actually programme. The rest of the email introduces the \
+band, so the text above is background for you: do not summarise it, and do not \
+force a link between them and us.
 
-Use web search to look at this venue's recent line-ups, then pick your angle \
-in THIS order of preference, whichever you can actually verify:
-1. an act that reworks or pays tribute to hard bop jazzmen (Miles Davis, John \
-Coltrane, Lee Morgan, Wayne Shorter, Joe Henderson) or plays Django in a \
-modern, contemporary way;
-2. a gypsy jazz / jazz manouche act on their bill;
-3. a young band with an original instrumentation that blends acoustic and \
-electric sound.
+Use web search to look at this venue's recent line-ups before choosing what to \
+mention. Do not settle for the first result: compare what you find and keep \
+what suits our instructions best.
+
+Our instructions for this line, on what to mention and how to write it:
+<instructions>
+{tone}
+</instructions>
 
 Venue: {name}{place_clause} ({venue_type})
 Reference artists we already know played here: {appearances}
@@ -225,14 +231,12 @@ While you search, also collect the URLs of the venue's official programme / \
 line-up pages for the two most recent past editions ({prev2} and {prev1}), \
 when you actually come across them. Never construct a URL.
 
-Rules:
-- Name a real, checkable act or edition. Never invent one, and skip the venue's \
-own reference artists if citing them would feel forced.
-- If, after searching, you cannot verify anything along those lines, do NOT \
-guess: set "personalisation" to exactly "{placeholder}" and "source" to null.
-- Sound like a musician writing quickly, not a press release: plain, warm and \
-specific. No em dashes or double hyphens, no buzzwords, no "we were thrilled \
-to see". One or two sentences at most. No greeting and no sign-off.
+Rules, which take precedence over the instructions above:
+- Name a real, checkable act or edition. Never invent one, and skip the \
+reference artists if citing them would feel forced.
+- If, after searching, you cannot verify anything suitable, do NOT guess: set \
+"personalisation" to exactly "{placeholder}" and "source" to null.
+- No greeting and no sign-off.
 
 End your reply with ONLY a JSON object inside a ```json code fence, with these \
 exact keys:
@@ -340,8 +344,24 @@ def _appearances_text(venue: Venue, language: str) -> str:
     return "aucun connu" if language == "fr" else "none on record"
 
 
+def _ask_for_hook(
+    client: anthropic.Anthropic, prompt: str, deadline: float, model: str
+) -> anthropic.types.Message:
+    messages: list = [{"role": "user", "content": prompt}]
+    response = _create_message(client, messages, None, deadline, model=model)
+    for _ in range(MAX_CONTINUATIONS):
+        if response.stop_reason != "pause_turn":
+            break
+        messages = messages + [{"role": "assistant", "content": response.content}]
+        response = _create_message(client, messages, None, deadline, model=model)
+    return response
+
+
 def _research_personalisation(
-    venue: Venue, language: str, api_key: str | None = None
+    venue: Venue,
+    language: str,
+    api_key: str | None = None,
+    voice: Voice = DEFAULT_VOICE,
 ) -> tuple[str, str | None, list[dict]]:
     """Web-search the venue's programme for the hook and its source.
 
@@ -357,6 +377,9 @@ def _research_personalisation(
         return placeholder, None, []
     place = ", ".join(part for part in (venue.city, venue.country) if part)
     prompt = _HOOK_PROMPT.format(
+        about=voice.about,
+        tone=voice.tone,
+        season=TARGET_SEASON_YEAR,
         prev1=TARGET_SEASON_YEAR - 1,
         prev2=TARGET_SEASON_YEAR - 2,
         language_name="French" if language == "fr" else "English",
@@ -373,14 +396,18 @@ def _research_personalisation(
         max_retries=1,
     )
     deadline = time.monotonic() + DRAFT_MAX_SECONDS
-    messages: list = [{"role": "user", "content": prompt}]
     try:
-        response = _create_message(client, messages, None, deadline)
-        for _ in range(MAX_CONTINUATIONS):
-            if response.stop_reason != "pause_turn":
-                break
-            messages = messages + [{"role": "assistant", "content": response.content}]
-            response = _create_message(client, messages, None, deadline)
+        try:
+            response = _ask_for_hook(client, prompt, deadline, HOOK_MODEL)
+        except (
+            anthropic.BadRequestError,
+            anthropic.PermissionDeniedError,
+            anthropic.NotFoundError,
+        ) as exc:
+            # Not every account may use this model (it requires 30-day data
+            # retention). Better a line from the research model than none.
+            logger.warning("drafting: %s refused (%s), retrying", HOOK_MODEL, exc)
+            response = _ask_for_hook(client, prompt, deadline, DISCOVERY_MODEL)
     except (DiscoveryError, anthropic.APIError) as exc:
         logger.warning("drafting: hook search failed (%s) — using placeholder", exc)
         return placeholder, None, []
@@ -423,7 +450,7 @@ def build_draft(
         template = profile.template_en or DEFAULT_TEMPLATE_EN
 
     personalisation, source, program_links = _research_personalisation(
-        venue, language, api_key
+        venue, language, api_key, voice_of(profile)
     )
     values = {
         "greeting": _greeting(venue, language),

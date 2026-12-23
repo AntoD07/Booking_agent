@@ -32,6 +32,7 @@ from app.schemas import (
     EmailDraftUpdate,
 )
 from app.security import current_band
+from app.voice import DEFAULT_TONE, default_about
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +62,7 @@ def _get_profile(db: Session, band: Band) -> BandProfile:
 
 
 def _profile_out(profile: BandProfile) -> BandProfileOut:
-    """Serialise a profile, adding the current default templates so the panel
+    """Serialise a profile, adding the current default texts so the panel
     can pre-fill its editors and offer a reset."""
     return BandProfileOut(
         band_name=profile.band_name,
@@ -77,6 +78,10 @@ def _profile_out(profile: BandProfile) -> BandProfileOut:
         template_en=profile.template_en,
         default_template_fr=drafting.DEFAULT_TEMPLATE_FR,
         default_template_en=drafting.DEFAULT_TEMPLATE_EN,
+        about=profile.about,
+        tone=profile.tone,
+        default_about=default_about(profile.band_name),
+        default_tone=DEFAULT_TONE,
         members=profile.members or [],
     )
 

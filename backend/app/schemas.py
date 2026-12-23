@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.countries import normalize_country
 from app.models import DraftStatus, VenueStatus, VenueType
@@ -194,6 +194,11 @@ class BandProfileOut(BaseModel):
     # The current defaults, so the panel can pre-fill and offer "reset".
     default_template_fr: str
     default_template_en: str
+    # What Claude is told about the band and how to write; same null rule.
+    about: str | None
+    tone: str | None
+    default_about: str
+    default_tone: str
     members: list[str] = []
 
     @field_validator("members", mode="before")
@@ -212,14 +217,17 @@ class BandProfileUpdate(BaseModel):
     video1_url: str | None = None
     video2_url: str | None = None
     epk_url: str | None = None
-    # A blank/whitespace template is stored as NULL, i.e. back to the default.
+    # A blank/whitespace text is stored as NULL, i.e. back to the default.
     template_fr: str | None = None
     template_en: str | None = None
+    # Capped because both are sent with every Claude call.
+    about: str | None = Field(default=None, max_length=5000)
+    tone: str | None = Field(default=None, max_length=5000)
     members: list[str] | None = None
 
-    @field_validator("template_fr", "template_en")
+    @field_validator("template_fr", "template_en", "about", "tone")
     @classmethod
-    def _blank_template_is_default(cls, value: str | None) -> str | None:
+    def _blank_text_is_default(cls, value: str | None) -> str | None:
         if value is not None and not value.strip():
             return None
         return value

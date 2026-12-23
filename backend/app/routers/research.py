@@ -12,6 +12,7 @@ from app.db import SessionLocal, get_db
 from app.models import Band, ResearchRun, Venue, VenueStatus
 from app.schemas import ResearchRunOut, ResearchStartIn, StaleDatesReset
 from app.security import current_band
+from app.voice import load_voice
 
 logger = logging.getLogger(__name__)
 
@@ -134,6 +135,7 @@ def _run_research(
             ]
             venue_ids = [v.id for v in venues]
             reference_artists = enrichment.reference_artist_names(db, band_id)
+            voice = load_voice(db, band_id)
 
         _note(run_id, f"Researching {len(payload)} venues…")
 
@@ -143,6 +145,7 @@ def _run_research(
             progress=lambda message: _note(run_id, message),
             api_key=api_key,
             reference_artists=reference_artists,
+            voice=voice,
         )
 
         # 3. Apply findings and finish (fresh session, fresh connection).

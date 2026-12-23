@@ -217,6 +217,8 @@ class EmailDraftUpdate(BaseModel):
     subject: str | None = None
     body: str | None = None
     status: DraftStatus | None = None
+    # Approve despite failed checks: the band has read them and accepts them.
+    override: bool = False
 
     @field_validator("subject", "body")
     @classmethod

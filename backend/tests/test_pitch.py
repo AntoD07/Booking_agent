@@ -187,6 +187,39 @@ def test_studio_video_can_never_pass_for_live():
     assert ok("- Un live : https://youtu.be/b")
 
 
+def test_studio_mention_may_wrap_or_sit_above_the_link():
+    studio = "https://www.youtube.com/watch?v=0Fq7dg52E0w"
+    teaser = "https://www.youtube.com/watch?v=tdThXfaYVe8"
+    found = {**_brief(hook=None), "videos": {"studio": studio, "teaser": teaser}}
+
+    def failed(body):
+        return [c.code for c in check_draft("s", body, None, found) if not c.ok]
+
+    body = f"""Bonjour,
+
+Deux vidéos :
+- The Gigolo (Lee Morgan), notre arrangement, filmé dans notre studio :
+{studio}
+- Mixology, le teaser de l'album :
+  {teaser}
+
+Notre dossier de presse : https://www.gipsytonic.com/epk
+
+Auriez-vous une place pour nous dans votre édition 2028 ?
+
+Bien cordialement,
+"""
+    assert failed(body) == []
+    assert failed(body.replace("filmé dans notre", "filmé dans\nnotre")) == []
+    assert failed(body.replace(", filmé dans notre studio", "")) == ["studio"]
+    # The mention on the teaser does not cover the studio video.
+    moved = body.replace(", filmé dans notre studio", "").replace(
+        "l'album :", "l'album, filmé dans notre studio :"
+    )
+    assert failed(moved) == ["studio"]
+    assert failed(body.replace("le teaser", "le live")) == ["studio"]
+
+
 def test_paintings_only_for_a_visual_arts_venue():
     assert "Tara Harris" in _pitch(_brief(visual_arts=True))[1]
     assert "Tara Harris" not in _pitch(_brief(visual_arts="maybe"))[1]
@@ -322,6 +355,24 @@ def test_incomplete_email_cannot_be_approved_or_sent(
     assert broken["status"] == "approved"  # words after the sign-off don't count
     longer = auth_client.patch(url, json={"body": "mot " * 201 + fixed}).json()
     assert longer["status"] == "draft"
+
+
+def test_approval_can_override_the_checks(auth_client, draft_for, claude, venue_id):
+    draft = draft_for(venue_id)["draft"]
+    url = f"/api/drafts/{draft['id']}"
+    # Only approving can override, never sending straight away.
+    forced = {"status": "sent", "override": True}
+    assert auth_client.patch(url, json=forced).status_code == 422
+    approved = auth_client.patch(url, json={"status": "approved", "override": True})
+    assert approved.json()["status"] == "approved"
+    # Still incomplete, and shown as such. A new edit needs a new approval.
+    assert any(c["blocking"] and not c["ok"] for c in approved.json()["checks"])
+    same = auth_client.patch(url, json={"body": draft["body"]}).json()
+    assert same["status"] == "approved"
+    edited = auth_client.patch(url, json={"body": draft["body"] + "\nPS"}).json()
+    assert edited["status"] == "draft"
+    auth_client.patch(url, json={"status": "approved", "override": True})
+    assert auth_client.patch(url, json={"status": "sent"}).json()["status"] == "sent"
 
 
 def test_poor_fit_warns_first_then_drafts_on_request(

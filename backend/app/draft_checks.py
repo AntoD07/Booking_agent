@@ -32,13 +32,17 @@ def count_words(body: str) -> int:
 
 
 def _videos_are_labelled(body: str, studio: str | None, teaser: str | None) -> bool:
-    """The studio video says so on its line; neither it nor the teaser is
-    called live."""
-    for line in body.split("\n"):
-        is_studio = bool(studio) and studio in line
-        if not is_studio and not (teaser and teaser in line):
+    """The studio video says so next to its link; neither it nor the teaser is
+    called live. The text may wrap, or sit on the line above the link."""
+    after_previous = 0
+    for link in _URL.finditer(body):
+        before = body[after_previous : link.start()].split("\n\n")[-1]
+        rest_of_line = body[link.end() :].split("\n", 1)[0]
+        after_previous = link.end() + len(rest_of_line)
+        is_studio = bool(studio) and studio in link.group()
+        if not is_studio and not (teaser and teaser in link.group()):
             continue
-        text = _URL.sub(" ", line).casefold()
+        text = " ".join(f"{before} {rest_of_line}".split()).casefold()
         if is_studio and not any(m in text for m in STUDIO_MENTIONS.values()):
             return False
         if re.search(r"\blive\b", text):

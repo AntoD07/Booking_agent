@@ -322,17 +322,25 @@ def update_draft(
     band: Band = Depends(current_band),
 ) -> EmailDraftOut:
     draft = _get_draft(db, band, draft_id)
-    fields = payload.model_dump(exclude_unset=True)
+    fields = payload.model_dump(exclude_unset=True, exclude={"override"})
+    edited = any(
+        key in fields and fields[key] != getattr(draft, key)
+        for key in ("subject", "body")
+    )
+    # An approval, given knowingly, covers the exact text it was given for.
+    cleared = draft.status != DraftStatus.draft and not edited
     for field, value in fields.items():
         setattr(draft, field, value)
     new_status = fields.get("status")
+    if new_status == DraftStatus.approved and payload.override:
+        cleared = True
     failures = blocking_failures(
         check_draft(draft.subject, draft.body, draft.source, draft.brief)
     )
-    if failures and new_status in {DraftStatus.approved, DraftStatus.sent}:
+    if failures and not cleared and new_status in {DraftStatus.approved, DraftStatus.sent}:
         reasons = ", ".join(f"{c.code} {c.detail or ''}".strip() for c in failures)
         raise HTTPException(status_code=422, detail=f"Incomplete email: {reasons}")
-    if failures and draft.status == DraftStatus.approved:
+    if failures and not cleared and draft.status == DraftStatus.approved:
         draft.status = DraftStatus.draft  # an edit broke an approved email
     # Validating a draft is what advances the card to "Draft ready" — never the
     # mere act of generating one.
